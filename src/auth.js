@@ -166,11 +166,11 @@ function renderAuth() {
 			: mode === 'forgot' ? 'Reset your password'
 				: mode === 'reset' ? 'Choose a new password' : 'Sign in';
 	authDescription.textContent = isSignedIn
-		? 'Your Drip District account.'
+		? 'Your Food 4 U account.'
 		: mode === 'sign_up' ? 'Create an account with your email and password.'
 			: mode === 'forgot' ? 'Enter your email and we’ll send a reset link if an account matches.'
 				: mode === 'reset' ? 'Choose a new password for your account.'
-					: 'Sign in to your Drip District account.';
+					: 'Sign in to your Food 4 U account.';
 	authModeDescription.textContent = mode === 'sign_up' ? 'Already have an account?' : 'New here?';
 	authModeToggle.textContent = mode === 'sign_up' ? 'Sign in' : 'Create account';
 	authSubmit.textContent = mode === 'sign_up' ? 'Create account' : 'Sign in';
@@ -190,7 +190,7 @@ function renderDemoOrders() {
 		console.warn('Could not read the sample order history from local storage.');
 	}
 	const orders = savedOrders.length ? savedOrders : [{
-		id: 'DD-DEMO-2048',
+		id: 'F4U-DEMO-2048',
 		createdAt: '2026-10-12T12:00:00.000Z',
 		total: 16,
 		items: [{ name: 'Miso Ramen Bowl', size: 'M', quantity: 1 }]
