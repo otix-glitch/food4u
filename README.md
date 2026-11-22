@@ -18,7 +18,100 @@ Install the project dependencies:
 npm install
 ```
 
+## Mobile app (Android and iOS)
+
+The Expo app lives in `mobile/` and reuses the storefront API. It currently
+supports menu browsing, search, category filters, saved dishes, account sign-in,
+account order history, a locally persisted order, and PayPal checkout when
+enabled by the API.
+
+Install and start the mobile app:
+
+```sh
+cd mobile
+npm install
+Copy-Item .env.example .env
+npm start
+```
+
+Set `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_ASSET_URL` in `mobile/.env` to
+addresses reachable from the device. The example uses Android Emulator host
+addresses. For a physical phone, replace `10.0.2.2` with this computer's LAN
+IPv4 address, bind the API to `0.0.0.0` (`$env:HOST='0.0.0.0'; npm run api`),
+and allow its port through Windows Firewall on a private network. For iOS
+Simulator, use `http://127.0.0.1:3001` and `http://127.0.0.1:5173`. Keep the
+API and Vite servers running while developing. Use HTTPS endpoints for a
+deployed build.
+
+Use Expo Go to preview on a device. Native release builds use EAS Build.
+
+To preview the mobile app in a desktop browser, set `EXPO_PUBLIC_API_URL` and
+`EXPO_PUBLIC_ASSET_URL` in `mobile/.env` to the public HTTPS preview service,
+then run `npx expo start --web` from `mobile/` with `APP_VARIANT=demo` and
+`EXPO_PUBLIC_DEMO_MODE=true`. The preview API allows browser requests from
+Expo's default localhost web origins and remains limited to demo features.
+
+### Free Android demo build
+
+The `uptodown-demo` EAS profile creates an installable Android APK for
+menu-browsing demos only. It hides account features and disables checkout.
+It requires a public HTTPS preview API URL; the free Render preview is not
+suitable for customer accounts, payments, or durable orders. Configure
+`EXPO_PUBLIC_API_URL` in the Expo project's **preview** environment, then from
+`mobile/` run:
+
+```sh
+npx eas-cli@latest login
+npx eas-cli@latest build --profile uptodown-demo --platform android
+```
+
+The resulting APK can be tested on a device before uploading it through the
+Uptodown Developers Console. Confirm Uptodown's current package, signing, and
+listing requirements in the console. Do not present this demo as a live
+ordering service.
+
+### Prepare a store release
+
+Production builds intentionally fail until the required release settings are
+configured. Create a public HTTPS API deployment and privacy policy first, then
+set these variables in the Expo project's **production** environment (never
+commit store credentials):
+
+- `EXPO_PUBLIC_API_URL`: deployed API base URL.
+- `PRIVACY_POLICY_URL`: public privacy policy URL.
+- `ANDROID_PACKAGE`: final Android application ID using a domain you control.
+- `IOS_BUNDLE_IDENTIFIER`: final iOS bundle ID using a domain you control.
+
+The app also needs active Expo, Google Play Console, and Apple Developer
+accounts. From `mobile/`, sign in to Expo, configure the project with EAS, then
+build both platforms:
+
+```sh
+npx eas-cli@latest login
+npx eas-cli@latest build:configure
+npx eas-cli@latest build --profile production --platform all
+```
+
+Review the signed builds on real Android and iOS devices, and verify production
+API access, account recovery email delivery, PayPal sandbox/live settings, and
+order capture before submitting. Configure each store's listing, screenshots,
+support contact, privacy disclosures, age rating, and tax/business details in
+its console. Apple builds require App Store Connect access; EAS can build them
+remotely from Windows. Only submit after the store listing and privacy/data
+disclosures are complete:
+
+```sh
+npx eas-cli@latest submit --platform android --profile production
+npx eas-cli@latest submit --platform ios --profile production
+```
+
+The Android submit profile currently targets the Play Console internal testing
+track. Store submission credentials are configured through the respective
+consoles/EAS, not checked into this repository.
+
 For local account or OAuth configuration, copy `.env.example` to `.env` and add credentials there. Never commit `.env`; it can contain private provider and payment secrets.
+
+The storefront's menu assistant uses an OpenAI-compatible chat completions server. Set `LLM_API_KEY` in `.env`; `LLM_API_BASE_URL` defaults to `http://127.0.0.1:31415/v1` and `LLM_MODEL` defaults to `auto` so the gateway can choose an available configured route. Set `LLM_MODEL` to a specific model such as `qwen3.8-27b` to pin it. Both `npm run api` and `npm start` load `.env`. Restart the backend after changing these settings. The browser sends chat messages to the backend, which keeps the bearer key private and adds the current menu to the assistant context. For a Render deployment, set `LLM_API_KEY` and `LLM_API_BASE_URL` in the service environment; the configured chat server must be reachable from Render, since `127.0.0.1` there refers to the Render instance. Rotate any key that has been shared in a conversation before adding it to `.env` or a deployment setting.
 
 Start the backend and storefront in separate terminals from the project directory:
 
@@ -116,6 +209,7 @@ Available API endpoints:
 - `GET /api/auth/me` — returns the profile for the current session.
 - `POST /api/auth/logout` — invalidates the current session and clears its cookie.
 - `GET /api/products` — catalog, optionally filtered with `category` or `search` query parameters.
+- `POST /api/chat/completions` — sends a menu assistant conversation to the configured OpenAI-compatible chat server.
 - `GET /api/paypal/config` — public checkout configuration (never returns the secret).
 - `POST /api/paypal/orders` — validates cart items and creates a PayPal order using server-side prices.
 - `POST /api/paypal/orders/:id/capture` — captures an approved PayPal order and confirms the captured amount.

@@ -18,6 +18,11 @@ const validSizes = new Set(['XS', 'S', 'M', 'L', 'XL']);
 const maxRequestBytes = 16 * 1024;
 const maxQuantity = 99;
 const sessionCookieName = 'dd_session';
+const nativeClientHeader = 'x-food4u-client';
+const nativeClientName = 'food4u-mobile';
+const previewWebRequestHeader = 'x-food4u-client';
+const previewWebOrigins = new Set(['http://localhost:8081', 'http://127.0.0.1:8081']);
+const previewWebApiPaths = new Set(['/api/products', '/api/paypal/config']);
 const sessionLifetimeSeconds = 60 * 60 * 24 * 7;
 const passwordResetLifetimeMilliseconds = 15 * 60 * 1000;
 const minimumPasswordLength = 12;
@@ -138,6 +143,33 @@ function validateAccountData(payload) {
 	}
 
 	return { cart: [...cartItems.values()], favorites: [...favorites] };
+}
+
+function isNativeClient(request) {
+	return request.headers[nativeClientHeader] === nativeClientName;
+}
+
+function validateChatMessages(value) {
+	if (!Array.isArray(value) || value.length < 1 || value.length > 8) {
+		throw new ApiError(400, 'Send between 1 and 8 chat messages.');
+	}
+	let totalCharacters = 0;
+	const messages = value.map((message) => {
+		if (!message || typeof message !== 'object' || Array.isArray(message)
+			|| !['user', 'assistant'].includes(message.role)
+			|| typeof message.content !== 'string') {
+			throw new ApiError(400, 'Each chat message must have a user or assistant role and text content.');
+		}
+		const content = message.content.trim();
+		if (!content || content.length > 1200) {
+			throw new ApiError(400, 'Each chat message must contain between 1 and 1200 characters.');
+		}
+		totalCharacters += content.length;
+		return { role: message.role, content };
+	});
+	if (totalCharacters > 8000) throw new ApiError(400, 'The conversation is too long. Start a new chat.');
+	if (messages.at(-1).role !== 'user') throw new ApiError(400, 'The last chat message must be from the user.');
+	return messages;
 }
 
 function validateOrder(payload) {
@@ -291,6 +323,9 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	const paypalEnvironment = env.PAYPAL_ENV?.trim() || 'sandbox';
 	const paypalCurrency = env.PAYPAL_CURRENCY?.trim().toUpperCase() || 'USD';
 	const paypalWebhookId = env.PAYPAL_WEBHOOK_ID?.trim() ?? '';
+	const chatApiBaseUrl = env.LLM_API_BASE_URL?.trim() || 'http://127.0.0.1:31415/v1';
+	const chatApiKey = env.LLM_API_KEY?.trim() ?? '';
+	const chatModel = env.LLM_MODEL?.trim() || 'auto';
 	if (!['sandbox', 'live'].includes(paypalEnvironment)) {
 		throw new Error('PAYPAL_ENV must be either sandbox or live.');
 	}
@@ -358,6 +393,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		github: env.APP_MODE !== 'preview' && Boolean(authAppOrigin && githubClientId && githubClientSecret)
 	};
 	const authRateLimits = new Map();
+	const chatRateLimits = new Map();
 	const oauthTransactions = new Map();
 	let writeQueue = Promise.resolve();
 	let accessToken = '';
@@ -389,6 +425,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 
 	function validateSameOrigin(request) {
 		const originHeader = request.headers.origin;
+		if (!originHeader && isNativeClient(request)) return;
 		if (!originHeader) throw new ApiError(403, 'The request origin could not be verified.');
 		let origin;
 		try {
@@ -426,6 +463,24 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		if (state.count > 10) {
 			response.setHeader('Retry-After', String(Math.max(1, Math.ceil((state.resetAt - now) / 1000))));
 			throw new ApiError(429, 'Too many sign-in attempts. Please wait and try again.');
+		}
+	}
+
+	function enforceChatRateLimit(request, response) {
+		const now = Date.now();
+		const key = request.socket.remoteAddress ?? 'unknown';
+		let state = chatRateLimits.get(key);
+		if (!state || state.resetAt <= now) state = { count: 0, resetAt: now + 60 * 1000 };
+		state.count += 1;
+		chatRateLimits.set(key, state);
+		if (chatRateLimits.size > 10000) {
+			for (const [ip, entry] of chatRateLimits) {
+				if (entry.resetAt <= now || chatRateLimits.size > 10000) chatRateLimits.delete(ip);
+			}
+		}
+		if (state.count > 20) {
+			response.setHeader('Retry-After', String(Math.max(1, Math.ceil((state.resetAt - now) / 1000))));
+			throw new ApiError(429, 'Too many chat messages. Please wait a minute and try again.');
 		}
 	}
 
@@ -568,7 +623,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		});
 	}
 
-	async function issueSession(user, response) {
+	async function issueSession(user, response, includeCookie = true) {
 		const now = Date.now();
 		const secret = randomBytes(32).toString('base64url');
 		const salt = randomBytes(16).toString('hex');
@@ -592,19 +647,28 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			return { changed: true };
 		});
 		const token = `${session.id}.${secret}`;
-		const cookieParts = [
-			`${sessionCookieName}=${token}`,
-			'Path=/',
-			'HttpOnly',
-			'SameSite=Strict',
-			`Max-Age=${sessionLifetimeSeconds}`
-		];
-		if (cookieSecure) cookieParts.push('Secure');
-		response.setHeader('Set-Cookie', cookieParts.join('; '));
+		if (includeCookie) {
+			const cookieParts = [
+				`${sessionCookieName}=${token}`,
+				'Path=/',
+				'HttpOnly',
+				'SameSite=Strict',
+				`Max-Age=${sessionLifetimeSeconds}`
+			];
+			if (cookieSecure) cookieParts.push('Secure');
+			response.setHeader('Set-Cookie', cookieParts.join('; '));
+		}
+		return token;
 	}
 
 	async function getAuthenticatedUser(request) {
-		const token = getCookie(request, sessionCookieName);
+		const authorization = request.headers.authorization;
+		const bearerToken = isNativeClient(request)
+			&& typeof authorization === 'string'
+			&& authorization.startsWith('Bearer ')
+			? authorization.slice(7)
+			: '';
+		const token = isNativeClient(request) ? bearerToken : getCookie(request, sessionCookieName);
 		const tokenMatch = token.match(/^([0-9a-f-]{36})\.([A-Za-z0-9_-]{40,60})$/);
 		if (!tokenMatch) throw new ApiError(401, 'Sign in to continue.');
 		const [, sessionId, secret] = tokenMatch;
@@ -758,6 +822,40 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	const server = createHttpServer(async (request, response) => {
 		try {
 			const url = new URL(request.url, 'http://localhost');
+			const origin = request.headers.origin;
+			if (
+				env.APP_MODE === 'preview'
+				&& previewWebApiPaths.has(url.pathname)
+				&& typeof origin === 'string'
+				&& previewWebOrigins.has(origin)
+			) {
+				if (request.method === 'OPTIONS') {
+					const requestedHeaders = (request.headers['access-control-request-headers'] ?? '')
+						.split(',')
+						.map((header) => header.trim().toLowerCase())
+						.filter(Boolean);
+					if (
+						request.headers['access-control-request-method'] !== 'GET'
+						|| requestedHeaders.some((header) => header !== previewWebRequestHeader)
+					) {
+						sendJson(response, 403, { error: 'This preview API request is not allowed.' });
+						return;
+					}
+					response.writeHead(204, {
+						'Access-Control-Allow-Origin': origin,
+						'Access-Control-Allow-Methods': 'GET',
+						'Access-Control-Allow-Headers': previewWebRequestHeader,
+						'Access-Control-Max-Age': '600',
+						'Vary': 'Origin'
+					});
+					response.end();
+					return;
+				}
+				if (request.method === 'GET') {
+					response.setHeader('Access-Control-Allow-Origin', origin);
+					response.setHeader('Vary', 'Origin');
+				}
+			}
 			if (request.method === 'GET' && url.pathname === '/api/health') {
 				sendJson(response, 200, { status: 'ok' });
 				return;
@@ -1092,8 +1190,12 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				const passwordMatches = expectedHash.length === suppliedHash.length
 					&& timingSafeEqual(expectedHash, suppliedHash);
 				if (!user || !hasPassword || !passwordMatches) throw new ApiError(401, 'Email or password is incorrect.');
-				await issueSession(user, response);
-				sendJson(response, 200, { user: publicUser(user) });
+				const nativeClient = isNativeClient(request);
+				const sessionToken = await issueSession(user, response, !nativeClient);
+				sendJson(response, 200, {
+					user: publicUser(user),
+					...(nativeClient ? { sessionToken } : {})
+				});
 				return;
 			}
 			if (request.method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -1161,6 +1263,67 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				sendJson(response, 200, result);
 				return;
 			}
+			if (request.method === 'POST' && url.pathname === '/api/chat/completions') {
+				validateSameOrigin(request);
+				enforceChatRateLimit(request, response);
+				if (!chatApiKey) throw new ApiError(503, 'The menu assistant is not configured yet.');
+				const payload = await readJson(request);
+				const messages = validateChatMessages(payload?.messages);
+				let chatEndpoint;
+				try {
+					const baseUrl = new URL(chatApiBaseUrl);
+					if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password
+						|| baseUrl.search || baseUrl.hash) throw new Error('Invalid chat provider URL.');
+					chatEndpoint = `${chatApiBaseUrl.replace(/\/+$/, '')}/chat/completions`;
+				} catch {
+					throw new ApiError(503, 'The menu assistant URL is not configured correctly.');
+				}
+				const menuContext = products.map((product) =>
+					`- ${product.name}: ${product.detail} (${product.category}), $${product.price.toFixed(2)}`
+				).join('\n');
+				let upstream;
+				try {
+					upstream = await fetchImpl(chatEndpoint, {
+						method: 'POST',
+						headers: {
+							Authorization: `Bearer ${chatApiKey}`,
+							'Content-Type': 'application/json'
+						},
+						body: JSON.stringify({
+							model: chatModel,
+							messages: [
+								{
+									role: 'system',
+									content: `You are Food 4 U's friendly menu assistant. Help customers choose from the current menu and answer basic ordering questions. Be concise and welcoming. Do not claim to place or change orders or guarantee availability. For allergy or food-safety questions, explain that customers should contact the shop to confirm. Current menu:\n${menuContext}`
+								},
+								...messages
+							]
+						}),
+						signal: AbortSignal.timeout(45000)
+					});
+				} catch {
+					throw new ApiError(502, 'The menu assistant could not be reached. Please try again.');
+				}
+				if (!upstream.ok) {
+					if (upstream.status === 429) {
+						throw new ApiError(429, 'The AI provider has rate-limited this key. Please wait for its cooldown to reset or configure another provider key.');
+					}
+					if ([401, 403].includes(upstream.status)) {
+						throw new ApiError(503, 'The AI provider rejected the configured key. Check LLM_API_KEY.');
+					}
+					throw new ApiError(502, 'The menu assistant could not complete that request. Please try again.');
+				}
+				const completion = await upstream.json().catch(() => null);
+				const content = completion?.choices?.[0]?.message?.content;
+				if (typeof content !== 'string' || !content.trim()) {
+					throw new ApiError(502, 'The menu assistant returned an unexpected response. Please try again.');
+				}
+				sendJson(response, 200, {
+					model: chatModel,
+					choices: [{ message: { role: 'assistant', content: content.trim() } }]
+				});
+				return;
+			}
 			if (request.method === 'GET' && url.pathname === '/api/paypal/config') {
 				sendJson(response, 200, {
 					enabled: paypalEnabled,
@@ -1173,7 +1336,10 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			if (request.method === 'POST' && url.pathname === '/api/paypal/orders') {
 				if (!paypalEnabled) throw new ApiError(503, 'PayPal checkout is not configured.');
 				const validated = validateOrder(await readJson(request));
-				const user = getCookie(request, sessionCookieName)
+				const hasMobileSession = isNativeClient(request)
+					&& typeof request.headers.authorization === 'string'
+					&& request.headers.authorization.startsWith('Bearer ');
+				const user = getCookie(request, sessionCookieName) || hasMobileSession
 					? (await getAuthenticatedUser(request)).user
 					: null;
 				const order = {
@@ -1210,6 +1376,8 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 						}],
 						application_context: {
 							brand_name: 'Drip District',
+							return_url: 'food4u://checkout-return?result=success',
+							cancel_url: 'food4u://checkout-return?result=cancelled',
 							shipping_preference: 'GET_FROM_FILE',
 							user_action: 'PAY_NOW'
 						}
@@ -1219,12 +1387,17 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					console.error('PayPal returned an invalid create-order response.');
 					throw new ApiError(502, 'PayPal could not create a checkout session.');
 				}
+				const approvalUrl = paypalOrder.links?.find((link) => link.rel === 'approve')?.href;
+				if (typeof approvalUrl !== 'string' || !approvalUrl.startsWith('https://')) {
+					console.error('PayPal did not return a valid approval URL.');
+					throw new ApiError(502, 'PayPal could not create a checkout session.');
+				}
 				order.paypalOrderId = paypalOrder.id;
 				await mutateOrders(async (orders) => {
 					orders.push(order);
 					return { changed: true };
 				});
-				sendJson(response, 201, { id: paypalOrder.id });
+				sendJson(response, 201, { id: paypalOrder.id, approvalUrl });
 				return;
 			}
 			const captureMatch = url.pathname.match(/^\/api\/paypal\/orders\/([^/]+)\/capture$/);

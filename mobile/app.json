@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "Food 4 U",
+    "slug": "food4u",
+    "version": "1.0.0",
+    "scheme": "food4u",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "com.otixglitch.food4u",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.otixglitch.food4u",
+      "adaptiveIcon": {
+        "backgroundColor": "#F97316",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-web-browser"
+    ],
+    "extra": {
+      "privacyPolicyUrl": {},
+      "eas": {
+        "projectId": "b5d41e22-f44d-466e-88ac-729dcfc9e32f"
+      }
+    },
+    "owner": "leo2011s-team"
+  }
+}

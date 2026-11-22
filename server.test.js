@@ -82,6 +82,34 @@ test('serves static storefront files and disables accounts in preview mode', asy
 		await rm(directory, { recursive: true, force: true });
 	});
 	const baseUrl = `http://127.0.0.1:${server.address().port}`;
+	const browserOrigin = 'http://localhost:8081';
+	const preflight = await fetch(`${baseUrl}/api/products`, {
+		method: 'OPTIONS',
+		headers: {
+			Origin: browserOrigin,
+			'Access-Control-Request-Method': 'GET',
+			'Access-Control-Request-Headers': 'x-food4u-client'
+		}
+	});
+	assert.equal(preflight.status, 204);
+	assert.equal(preflight.headers.get('access-control-allow-origin'), browserOrigin);
+	assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET');
+	assert.equal(preflight.headers.get('access-control-allow-headers'), 'x-food4u-client');
+	const browserProducts = await fetch(`${baseUrl}/api/products`, {
+		headers: { Origin: browserOrigin, 'x-food4u-client': 'food4u-mobile' }
+	});
+	assert.equal(browserProducts.status, 200);
+	assert.equal(browserProducts.headers.get('access-control-allow-origin'), browserOrigin);
+	const blockedPreflight = await fetch(`${baseUrl}/api/products`, {
+		method: 'OPTIONS',
+		headers: {
+			Origin: 'https://untrusted.example',
+			'Access-Control-Request-Method': 'GET',
+			'Access-Control-Request-Headers': 'x-food4u-client'
+		}
+	});
+	assert.equal(blockedPreflight.status, 404);
+	assert.equal(blockedPreflight.headers.get('access-control-allow-origin'), null);
 	const page = await fetch(baseUrl);
 	assert.equal(page.status, 200);
 	assert.match(await page.text(), /<title>Preview<\/title>/);
@@ -108,7 +136,11 @@ function makePayPalFetch() {
 			return jsonResponse({ access_token: 'test-access-token', expires_in: 3600 });
 		}
 		if (url.endsWith('/v2/checkout/orders') && options.method === 'POST') {
-			return jsonResponse({ id: 'PAYPAL-ORDER-1', status: 'CREATED' });
+			return jsonResponse({
+				id: 'PAYPAL-ORDER-1',
+				status: 'CREATED',
+				links: [{ rel: 'approve', href: 'https://www.sandbox.paypal.com/checkoutnow?token=PAYPAL-ORDER-1' }]
+			});
 		}
 		if (url.endsWith('/v2/checkout/orders/PAYPAL-ORDER-1/capture')) {
 			const request = requests.find((entry) => entry.url.endsWith('/v2/checkout/orders') && entry.method === 'POST');
@@ -419,9 +451,11 @@ test('creates accounts with scrypt hashes and manages secure cookie sessions', a
 			body: JSON.stringify({ email: 'customer@example.com', password })
 		});
 		assert.equal(login.status, 200);
-		const { user } = await login.json();
+		const loginBody = await login.json();
+		const { user } = loginBody;
 		assert.equal(user.email, 'customer@example.com');
 		assert.equal('passwordHash' in user, false);
+		assert.equal('sessionToken' in loginBody, false);
 		const cookie = login.headers.get('set-cookie');
 		assert.match(cookie, /^dd_session=[^;]+/);
 		assert.match(cookie, /HttpOnly/);
@@ -647,6 +681,16 @@ test('requires a trusted origin for account mutations and rate-limits login atte
 		assert.equal((await request('https://attacker.example')).status, 403);
 		assert.equal((await request('null')).status, 403);
 		assert.equal((await request(undefined)).status, 403);
+		const spoofedNativeClient = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Origin: 'https://attacker.example',
+				'x-food4u-client': 'food4u-mobile'
+			},
+			body: JSON.stringify({ email: 'person@example.com', password: 'WrongPassword!123' })
+		});
+		assert.equal(spoofedNativeClient.status, 403);
 		for (let attempt = 0; attempt < 10; attempt += 1) {
 			assert.equal((await request('http://localhost:5173')).status, 401);
 		}
@@ -736,6 +780,63 @@ test('persists account data in SQLite and isolates it between accounts', async (
 	}, { env: {} });
 });
 
+test('supports secure bearer sessions for native mobile clients', async (t) => {
+	await withApi(t, async (baseUrl) => {
+		const headers = {
+			'Content-Type': 'application/json',
+			'x-food4u-client': 'food4u-mobile'
+		};
+		const password = 'StrongPassword!123';
+		const signup = await fetch(`${baseUrl}/api/auth/signup`, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify({ email: 'mobile@example.com', password })
+		});
+		assert.equal(signup.status, 201);
+
+		const login = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify({ email: 'mobile@example.com', password })
+		});
+		assert.equal(login.status, 200);
+		const { user, sessionToken } = await login.json();
+		assert.equal(user.email, 'mobile@example.com');
+		assert.match(sessionToken, /^[0-9a-f-]{36}\.[A-Za-z0-9_-]{40,60}$/);
+		assert.equal(login.headers.get('set-cookie'), null);
+
+		const authenticatedHeaders = {
+			'x-food4u-client': 'food4u-mobile',
+			Authorization: `Bearer ${sessionToken}`
+		};
+		const accountData = await fetch(`${baseUrl}/api/account/data`, {
+			headers: authenticatedHeaders
+		});
+		assert.equal(accountData.status, 200);
+		assert.deepEqual(await accountData.json(), { cart: [], favorites: [], updatedAt: null });
+
+		const save = await fetch(`${baseUrl}/api/account/data`, {
+			method: 'PUT',
+			headers: { ...authenticatedHeaders, 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				userId: user.id,
+				cart: [{ id: 'food-1', size: 'M', quantity: 2 }],
+				favorites: ['food-2']
+			})
+		});
+		assert.equal(save.status, 200);
+
+		const logout = await fetch(`${baseUrl}/api/auth/logout`, {
+			method: 'POST',
+			headers: authenticatedHeaders
+		});
+		assert.equal(logout.status, 200);
+		assert.equal((await fetch(`${baseUrl}/api/auth/me`, {
+			headers: authenticatedHeaders
+		})).status, 401);
+	}, { env: { NODE_ENV: 'production', APP_ORIGIN: 'https://shop.example.com' } });
+});
+
 test('creates and captures PayPal orders using catalog prices and persists shipping details', async (t) => {
 	const paypal = makePayPalFetch();
 	await withApi(t, async (baseUrl, directory) => {
@@ -749,12 +850,15 @@ test('creates and captures PayPal orders using catalog prices and persists shipp
 		const created = await createResponse.json();
 		assert.equal(createResponse.status, 201);
 		assert.equal(created.id, 'PAYPAL-ORDER-1');
+		assert.equal(created.approvalUrl, 'https://www.sandbox.paypal.com/checkoutnow?token=PAYPAL-ORDER-1');
 		const remoteOrderRequest = paypal.requests.find((request) =>
 			request.url.endsWith('/v2/checkout/orders') && request.method === 'POST');
 		const remoteOrder = JSON.parse(remoteOrderRequest.body);
 		assert.equal(remoteOrder.purchase_units[0].amount.value, '29.00');
 		assert.equal(remoteOrder.purchase_units[0].items[0].unit_amount.value, '14.50');
 		assert.equal(remoteOrder.application_context.shipping_preference, 'GET_FROM_FILE');
+		assert.equal(remoteOrder.application_context.return_url, 'food4u://checkout-return?result=success');
+		assert.equal(remoteOrder.application_context.cancel_url, 'food4u://checkout-return?result=cancelled');
 		assert.match(remoteOrderRequest.headers.Authorization, /^Bearer test-access-token$/);
 
 		const captureResponse = await fetch(`${baseUrl}/api/paypal/orders/${created.id}/capture`, { method: 'POST' });

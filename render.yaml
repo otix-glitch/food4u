@@ -3,7 +3,7 @@ services:
     name: drip-district-preview
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -17,3 +17,7 @@ services:
         value: sandbox
       - key: PAYPAL_CURRENCY
         value: USD
+      - key: LLM_API_BASE_URL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
