@@ -13,7 +13,7 @@ const credentials = {
 	PAYPAL_WEBHOOK_ID: 'test-webhook-id'
 };
 async function withApi(t, run, options = {}) {
-	const directory = await mkdtemp(join(tmpdir(), 'dripdistrict-api-'));
+	const directory = await mkdtemp(join(tmpdir(), 'food4u-api-'));
 	const server = createServer({
 		ordersFile: join(directory, 'orders.json'),
 		authFile: join(directory, 'auth.json'),
@@ -58,7 +58,7 @@ function makeGitHubFetch(emails = [{ email: 'github@example.com', primary: true,
 }
 
 test('serves static storefront files and disables accounts in preview mode', async (t) => {
-	const directory = await mkdtemp(join(tmpdir(), 'dripdistrict-preview-'));
+	const directory = await mkdtemp(join(tmpdir(), 'food4u-preview-'));
 	const staticDirectory = join(directory, 'static');
 	await mkdir(staticDirectory, { recursive: true });
 	await writeFile(join(staticDirectory, 'index.html'), '<!doctype html><title>Preview</title>');
@@ -126,6 +126,30 @@ test('serves static storefront files and disables accounts in preview mode', asy
 		body: JSON.stringify({ email: 'preview@example.com', password: 'StrongPassword!123' })
 	});
 	assert.equal(signup.status, 503);
+});
+
+test('returns menu recommendations when the AI provider is unavailable', async (t) => {
+	await withApi(t, async (baseUrl) => {
+		const noKeyResponse = await fetch(`${baseUrl}/api/chat/completions`, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Origin: 'http://127.0.0.1:5173'
+			},
+			body: JSON.stringify({
+				messages: [{ role: 'user', content: 'Suggest a spicy dish' }]
+			})
+		});
+		assert.equal(noKeyResponse.status, 200);
+		const noKeyResult = await noKeyResponse.json();
+		assert.equal(noKeyResult.model, 'food4u-menu-fallback');
+		assert.match(noKeyResult.choices[0].message.content, /Firecracker Wings/);
+	}, {
+		env: {
+			LLM_API_KEY: '',
+			LLM_API_BASE_URL: 'http://127.0.0.1:31415/v1'
+		}
+	});
 });
 
 function makePayPalFetch() {
@@ -209,9 +233,9 @@ test('serves the complete catalog and supports category and search filters', asy
 		assert.equal(burgers.length, 2);
 		assert.ok(burgers.every((product) => product.category === 'burgers'));
 
-		const searchResponse = await fetch(`${baseUrl}/api/products?search=district%20smash`);
+		const searchResponse = await fetch(`${baseUrl}/api/products?search=classic%20smash`);
 		const matches = await searchResponse.json();
-		assert.ok(matches.some((product) => product.name === 'The District Smash'));
+		assert.ok(matches.some((product) => product.name === 'The Classic Smash'));
 	}, { staticDirectory: join(process.cwd(), 'public') });
 });
 

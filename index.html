@@ -905,19 +905,19 @@
 
 	async function initializeStore() {
 		const storageKeys = {
-			cart: 'drip-district-food-cart-v1',
-			favorites: 'drip-district-food-favorites-v1',
-			comparison: 'drip-district-food-comparison-v1',
-			recentlyViewed: 'drip-district-food-recently-viewed-v1',
-			demoOrders: 'drip-district-demo-orders',
-			theme: 'drip-district-theme'
+		cart: 'food4u-cart-v1',
+		favorites: 'food4u-favorites-v1',
+		comparison: 'food4u-comparison-v1',
+		recentlyViewed: 'food4u-recently-viewed-v1',
+		demoOrders: 'food4u-demo-orders',
+		theme: 'food4u-theme'
 		};
 		let activeAccount = null;
-		let pendingAccount = window.dripDistrictAccount ?? null;
+	let pendingAccount = window.food4uAccount ?? null;
 		let storeReady = false;
 		let accountGeneration = 0;
 		let accountDataWrite = Promise.resolve();
-		window.addEventListener('dripdistrict:account', (event) => {
+		window.addEventListener('food4u:account', (event) => {
 			pendingAccount = event.detail.user;
 			if (storeReady) void setActiveAccount(pendingAccount);
 		});
@@ -1093,7 +1093,7 @@
 		let promoApplied = false;
 
 		function reportAccountDataStatus(message, isError = false) {
-			window.dispatchEvent(new CustomEvent('dripdistrict:account-data-status', {
+			window.dispatchEvent(new CustomEvent('food4u:account-data-status', {
 				detail: { message, isError }
 			}));
 		}
@@ -1779,7 +1779,7 @@
 			};
 			const demoOrders = loadState(storageKeys.demoOrders, []);
 			saveState(storageKeys.demoOrders, [order, ...(Array.isArray(demoOrders) ? demoOrders : [])].slice(0, 10));
-			window.dispatchEvent(new CustomEvent('dripdistrict:demo-order', { detail: { order } }));
+			window.dispatchEvent(new CustomEvent('food4u:demo-order', { detail: { order } }));
 			if (!activeAccount) {
 				cart = [];
 				saveCart();
@@ -1806,7 +1806,7 @@
 			profileButton.textContent = 'View sample order history';
 			profileButton.addEventListener('click', () => {
 				checkoutDialog.close();
-				window.dispatchEvent(new CustomEvent('dripdistrict:open-demo-profile'));
+				window.dispatchEvent(new CustomEvent('food4u:open-demo-profile'));
 			});
 			success.append(title, confirmation, orderItems, profileButton);
 			document.querySelector('#checkout-body').append(success);

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: drip-district-preview
+    name: food4u-preview
     runtime: node
     plan: free
     buildCommand: npm ci --include=dev && npm run build

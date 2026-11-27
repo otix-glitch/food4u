@@ -1,6 +1,6 @@
 const menu = [
 	{
-		name: 'The District Smash', price: 14.5, category: 'burgers',
+		name: 'The Classic Smash', price: 14.5, category: 'burgers',
 		detail: 'Double smash patty · cheddar · house sauce',
 		image: '/assets/food/burger-classic.jpg',
 		imageAlt: 'Juicy double cheeseburger with lettuce and tomato', tag: 'Bestseller'

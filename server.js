@@ -172,6 +172,36 @@ function validateChatMessages(value) {
 	return messages;
 }
 
+function getMenuAssistantFallback(messages) {
+	const query = messages.at(-1)?.content.toLowerCase() ?? '';
+	let matches = [];
+
+	if (/vegetarian|vegan|plant|greens/.test(query)) {
+		matches = products.filter((product) => ['Green Goddess Bowl', 'Market Day Salad', 'Garden Margherita'].includes(product.name));
+	} else if (/spicy|hot|chilli|chili|heat/.test(query)) {
+		matches = products.filter((product) => ['Firecracker Wings', 'Hot Honey Chicken Pizza'].includes(product.name));
+	} else if (/burger|beef|cheese|cheddar/.test(query)) {
+		matches = products.filter((product) => ['The Classic Smash', 'Double Trouble Burger'].includes(product.name));
+	} else if (/pizza|margherita/.test(query)) {
+		matches = products.filter((product) => ['Garden Margherita', 'Hot Honey Chicken Pizza'].includes(product.name));
+	} else if (/sweet|dessert|cake|cheese/.test(query)) {
+		matches = products.filter((product) => ['Chocolate Fudge Cake', 'Berry Cheesecake'].includes(product.name));
+	} else if (/drink|soda|refresh/.test(query)) {
+		matches = products.filter((product) => product.name === 'Citrus Fizz');
+	} else if (/cheap|budget|under/.test(query)) {
+		matches = products.filter((product) => product.price <= 6);
+	} else if (/bowl|noodle|ramen/.test(query)) {
+		matches = products.filter((product) => ['Miso Ramen Bowl', 'Green Goddess Bowl'].includes(product.name));
+	} else {
+		matches = products.filter((product) => ['The Classic Smash', 'Miso Ramen Bowl', 'Citrus Fizz'].includes(product.name));
+	}
+
+	const suggestions = matches
+		.slice(0, 3)
+		.map((product) => `${product.name} ($${product.price.toFixed(2)})`);
+	return `Here are a few menu picks: ${suggestions.join(', ')}. For allergies or dietary restrictions, please confirm with the shop before ordering.`;
+}
+
 function validateOrder(payload) {
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new ApiError(400, 'Order details are required.');
@@ -516,7 +546,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		const headers = {
 			Accept: 'application/vnd.github+json',
 			Authorization: `Bearer ${tokenResult.access_token}`,
-			'User-Agent': 'Drip-District',
+			'User-Agent': 'Food-4-U',
 			'X-GitHub-Api-Version': '2022-11-28'
 		};
 		const userResponse = await fetchImpl('https://api.github.com/user', { headers });
@@ -1058,8 +1088,8 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 									await smtpTransport.sendMail({
 										from: smtpFrom,
 										to: user.email,
-										subject: 'Reset your Drip District password',
-										text: `Use this link to reset your Drip District password. It expires in 15 minutes and can only be used once:\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`
+										subject: 'Reset your Food 4 U password',
+										text: `Use this link to reset your Food 4 U password. It expires in 15 minutes and can only be used once:\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`
 									});
 								}
 							} catch (error) {
@@ -1266,9 +1296,15 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			if (request.method === 'POST' && url.pathname === '/api/chat/completions') {
 				validateSameOrigin(request);
 				enforceChatRateLimit(request, response);
-				if (!chatApiKey) throw new ApiError(503, 'The menu assistant is not configured yet.');
 				const payload = await readJson(request);
 				const messages = validateChatMessages(payload?.messages);
+				if (!chatApiKey) {
+					sendJson(response, 200, {
+						model: 'food4u-menu-fallback',
+						choices: [{ message: { role: 'assistant', content: getMenuAssistantFallback(messages) } }]
+					});
+					return;
+				}
 				let chatEndpoint;
 				try {
 					const baseUrl = new URL(chatApiBaseUrl);
@@ -1302,7 +1338,11 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 						signal: AbortSignal.timeout(45000)
 					});
 				} catch {
-					throw new ApiError(502, 'The menu assistant could not be reached. Please try again.');
+					sendJson(response, 200, {
+						model: 'food4u-menu-fallback',
+						choices: [{ message: { role: 'assistant', content: getMenuAssistantFallback(messages) } }]
+					});
+					return;
 				}
 				if (!upstream.ok) {
 					if (upstream.status === 429) {
@@ -1375,7 +1415,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 							}
 						}],
 						application_context: {
-							brand_name: 'Drip District',
+							brand_name: 'Food 4 U',
 							return_url: 'food4u://checkout-return?result=success',
 							cancel_url: 'food4u://checkout-return?result=cancelled',
 							shipping_preference: 'GET_FROM_FILE',
@@ -1524,6 +1564,6 @@ if (isDirectRun) {
 	}
 	const server = createServer();
 	server.listen(port, process.env.HOST ?? '127.0.0.1', () => {
-		console.log(`Drip District API listening on http://127.0.0.1:${port}`);
+		console.log(`Food 4 U API listening on http://127.0.0.1:${port}`);
 	});
 }

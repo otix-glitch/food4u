@@ -45,8 +45,8 @@ function clearResetTokenFromUrl() {
 
 function updateCurrentUser(user) {
 	currentUser = user;
-	window.dripDistrictAccount = user;
-	window.dispatchEvent(new CustomEvent('dripdistrict:account', { detail: { user } }));
+	window.food4uAccount = user;
+	window.dispatchEvent(new CustomEvent('food4u:account', { detail: { user } }));
 	renderAuth();
 	if (user) void loadAccountOrders(user);
 	else {
@@ -102,7 +102,7 @@ async function loadAccountOrders(user) {
 	}
 }
 
-window.addEventListener('dripdistrict:account-data-status', (event) => {
+window.addEventListener('food4u:account-data-status', (event) => {
 	const message = document.querySelector('#account-data-message');
 	message.textContent = event.detail.message;
 	message.dataset.error = String(event.detail.isError);
@@ -181,7 +181,7 @@ function renderAuth() {
 function renderDemoOrders() {
 	let savedOrders = [];
 	try {
-		const parsed = JSON.parse(localStorage.getItem('drip-district-demo-orders') ?? '[]');
+		const parsed = JSON.parse(localStorage.getItem('food4u-demo-orders') ?? '[]');
 		if (Array.isArray(parsed)) {
 			savedOrders = parsed.filter((order) => order && typeof order.id === 'string'
 				&& typeof order.createdAt === 'string' && Number.isFinite(Number(order.total)));
@@ -225,8 +225,8 @@ document.querySelector('[data-close-demo-account]').addEventListener('click', ()
 demoAccountDialog.addEventListener('click', (event) => {
 	if (event.target === demoAccountDialog) demoAccountDialog.close();
 });
-window.addEventListener('dripdistrict:demo-order', renderDemoOrders);
-window.addEventListener('dripdistrict:open-demo-profile', () => {
+window.addEventListener('food4u:demo-order', renderDemoOrders);
+window.addEventListener('food4u:open-demo-profile', () => {
 	renderDemoOrders();
 	demoAccountDialog.showModal();
 });
