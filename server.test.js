@@ -39,24 +39,6 @@ function jsonResponse(body, status = 200) {
 	});
 }
 
-function makeGitHubFetch(emails = [{ email: 'github@example.com', primary: true, verified: true }]) {
-	const requests = [];
-	const fetchImpl = async (url, options = {}) => {
-		requests.push({ url, options });
-		if (url === 'https://github.com/login/oauth/access_token') {
-			return jsonResponse({ access_token: 'github-access-token' });
-		}
-		if (url === 'https://api.github.com/user') {
-			return jsonResponse({ id: 12345, avatar_url: 'https://avatars.githubusercontent.com/u/12345' });
-		}
-		if (url === 'https://api.github.com/user/emails') {
-			return jsonResponse(emails);
-		}
-		throw new Error(`Unexpected GitHub request: ${url}`);
-	};
-	return { fetchImpl, requests };
-}
-
 test('serves static storefront files and disables accounts in preview mode', async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), 'food4u-preview-'));
 	const staticDirectory = join(directory, 'static');
@@ -116,40 +98,27 @@ test('serves static storefront files and disables accounts in preview mode', asy
 	assert.deepEqual(await (await fetch(`${baseUrl}/api/config`)).json(), {
 		accountsEnabled: false,
 		passwordResetEnabled: false,
-		socialProviders: { google: false, github: false }
+		socialProviders: { google: false },
+		pricing: { currency: 'USD', deliveryFee: 0, freeDeliveryThreshold: 0, taxRate: 0 },
+		payOnDelivery: false,
+		deliveryEtaMinutes: 35,
+		orderEmails: false
 	});
+	const cashOrder = await fetch(`${baseUrl}/api/orders`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+		body: '{}'
+	});
+	assert.equal(cashOrder.status, 503);
 	assert.equal((await (await fetch(`${baseUrl}/api/paypal/config`)).json()).enabled, false);
 	assert.equal((await fetch(`${baseUrl}/api/account/orders`)).status, 503);
+	assert.equal((await fetch(`${baseUrl}/api/admin/orders`)).status, 503);
 	const signup = await fetch(`${baseUrl}/api/auth/signup`, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ email: 'preview@example.com', password: 'StrongPassword!123' })
 	});
 	assert.equal(signup.status, 503);
-});
-
-test('returns menu recommendations when the AI provider is unavailable', async (t) => {
-	await withApi(t, async (baseUrl) => {
-		const noKeyResponse = await fetch(`${baseUrl}/api/chat/completions`, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Origin: 'http://127.0.0.1:5173'
-			},
-			body: JSON.stringify({
-				messages: [{ role: 'user', content: 'Suggest a spicy dish' }]
-			})
-		});
-		assert.equal(noKeyResponse.status, 200);
-		const noKeyResult = await noKeyResponse.json();
-		assert.equal(noKeyResult.model, 'food4u-menu-fallback');
-		assert.match(noKeyResult.choices[0].message.content, /Firecracker Wings/);
-	}, {
-		env: {
-			LLM_API_KEY: '',
-			LLM_API_BASE_URL: 'http://127.0.0.1:31415/v1'
-		}
-	});
 });
 
 function makePayPalFetch() {
@@ -252,10 +221,10 @@ test('keeps PayPal checkout disabled until server credentials are configured', a
 	});
 });
 
-test('exposes social provider availability only when provider credentials are configured', async (t) => {
+test('exposes Google sign-in only when its credentials are configured', async (t) => {
 	await withApi(t, async (baseUrl, directory) => {
 		const config = await (await fetch(`${baseUrl}/api/config`)).json();
-		assert.deepEqual(config.socialProviders, { google: true, github: true });
+		assert.deepEqual(config.socialProviders, { google: true });
 
 		const authorization = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' });
 		assert.equal(authorization.status, 302);
@@ -266,15 +235,10 @@ test('exposes social provider availability only when provider credentials are co
 		assert.equal(authorizationUrl.searchParams.get('code_challenge_method'), 'S256');
 		assert.equal(authorizationUrl.searchParams.get('scope'), 'openid email profile');
 
-		const githubAuthorization = await fetch(`${baseUrl}/api/auth/github/start`, { redirect: 'manual' });
-		assert.equal(githubAuthorization.status, 302);
-		const githubUrl = new URL(githubAuthorization.headers.get('location'));
-		assert.equal(githubUrl.host, 'github.com');
-		assert.equal(githubUrl.pathname, '/login/oauth/authorize');
-		assert.equal(githubUrl.searchParams.get('client_id'), 'github-client-id');
-		assert.equal(githubUrl.searchParams.get('redirect_uri'), 'http://localhost:5173/api/auth/github/callback');
-		assert.equal(githubUrl.searchParams.get('scope'), 'read:user user:email');
-		assert.equal(githubUrl.searchParams.get('state'), 'test-state');
+		const unavailableGitHubStart = await fetch(`${baseUrl}/api/auth/github/start`);
+		assert.equal(unavailableGitHubStart.status, 404);
+		const unavailableGitHubCallback = await fetch(`${baseUrl}/api/auth/github/callback`);
+		assert.equal(unavailableGitHubCallback.status, 404);
 
 		const disabledApi = createServer({
 			ordersFile: join(directory, 'disabled-orders.json'),
@@ -289,13 +253,10 @@ test('exposes social provider availability only when provider credentials are co
 		try {
 			const disabledBaseUrl = `http://127.0.0.1:${disabledApi.address().port}`;
 			const disabledConfig = await (await fetch(`${disabledBaseUrl}/api/config`)).json();
-			assert.deepEqual(disabledConfig.socialProviders, { google: false, github: false });
+			assert.deepEqual(disabledConfig.socialProviders, { google: false });
 			const unavailable = await fetch(`${disabledBaseUrl}/api/auth/google/start`);
 			assert.equal(unavailable.status, 503);
 			assert.match((await unavailable.json()).error, /google sign-in is not configured/i);
-			const unavailableGitHub = await fetch(`${disabledBaseUrl}/api/auth/github/start`);
-			assert.equal(unavailableGitHub.status, 503);
-			assert.match((await unavailableGitHub.json()).error, /github sign-in is not configured/i);
 		} finally {
 			await new Promise((resolve, reject) => disabledApi.close((error) => error ? reject(error) : resolve()));
 		}
@@ -304,8 +265,7 @@ test('exposes social provider availability only when provider credentials are co
 			APP_ORIGIN: 'http://localhost:5173',
 			GOOGLE_CLIENT_ID: 'google-client-id',
 			GOOGLE_CLIENT_SECRET: 'google-client-secret',
-			GITHUB_CLIENT_ID: 'github-client-id',
-			GITHUB_CLIENT_SECRET: 'github-client-secret'
+			GITHUB_CLIENT_ID: 'ignored-legacy-config'
 		},
 		oauthClient: {
 			discovery: async (issuer, clientId) => ({ issuer, clientId }),
@@ -322,124 +282,6 @@ test('exposes social provider availability only when provider credentials are co
 				}
 				return authorizationUrl;
 			}
-		}
-	});
-});
-
-test('GitHub sign-in links verified primary emails to existing accounts', async (t) => {
-	const github = makeGitHubFetch([
-		{ email: 'github@example.com', primary: true, verified: true },
-		{ email: 'other@example.com', primary: false, verified: true }
-	]);
-	await withApi(t, async (baseUrl, directory) => {
-		const signup = await fetch(`${baseUrl}/api/auth/signup`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', Origin: 'https://store.example.com' },
-			body: JSON.stringify({ email: 'github@example.com', password: 'StrongPassword!123' })
-		});
-		assert.equal(signup.status, 201);
-
-		const authorization = await fetch(`${baseUrl}/api/auth/github/start`, { redirect: 'manual' });
-		assert.equal(authorization.status, 302);
-		const callback = await fetch(`${baseUrl}/api/auth/github/callback?code=test-code&state=test-state`, {
-			redirect: 'manual',
-			headers: { Cookie: 'dd_oauth_github=test-state' }
-		});
-		assert.equal(callback.status, 303);
-		assert.equal(new URL(callback.headers.get('location')).searchParams.get('auth'), 'github');
-		assert.match(callback.headers.get('set-cookie'), /dd_session=/);
-
-		const users = JSON.parse(await readFile(join(directory, 'auth.json'), 'utf8'));
-		const user = users.find((record) => record.type === 'user' && record.email === 'github@example.com');
-		assert.ok(user.passwordHash);
-		assert.equal(user.emailVerified, true);
-		assert.equal(user.avatarUrl, 'https://avatars.githubusercontent.com/u/12345');
-		assert.deepEqual(user.providerIdentities, [{ provider: 'github', subject: '12345' }]);
-		const sessionCookie = callback.headers.get('set-cookie').split(';')[0];
-		const currentUser = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: sessionCookie } });
-		assert.equal(currentUser.status, 200);
-		assert.equal((await currentUser.json()).user.avatarUrl, 'https://avatars.githubusercontent.com/u/12345');
-		assert.equal(github.requests.length, 3);
-		assert.equal(github.requests[0].options.method, 'POST');
-		assert.match(github.requests[0].options.body.toString(), /client_secret=github-client-secret/);
-		assert.equal(github.requests[1].options.headers.Authorization, 'Bearer github-access-token');
-	}, {
-		env: {
-			APP_ORIGIN: 'https://store.example.com',
-			GITHUB_CLIENT_ID: 'github-client-id',
-			GITHUB_CLIENT_SECRET: 'github-client-secret'
-		},
-		fetchImpl: github.fetchImpl,
-		oauthClient: {
-			randomState: () => 'test-state'
-		}
-	});
-});
-
-test('GitHub sign-in requires a verified email', async (t) => {
-	const github = makeGitHubFetch([{ email: 'github@example.com', primary: true, verified: false }]);
-	await withApi(t, async (baseUrl, directory) => {
-		const authorization = await fetch(`${baseUrl}/api/auth/github/start`, { redirect: 'manual' });
-		assert.equal(authorization.status, 302);
-		const callback = await fetch(`${baseUrl}/api/auth/github/callback?code=test-code&state=test-state`, {
-			redirect: 'manual',
-			headers: { Cookie: 'dd_oauth_github=test-state' }
-		});
-		assert.equal(callback.status, 303);
-		assert.equal(new URL(callback.headers.get('location')).searchParams.get('authError'), 'unverified_email');
-		await assert.rejects(readFile(join(directory, 'auth.json'), 'utf8'), { code: 'ENOENT' });
-	}, {
-		env: {
-			APP_ORIGIN: 'https://store.example.com',
-			GITHUB_CLIENT_ID: 'github-client-id',
-			GITHUB_CLIENT_SECRET: 'github-client-secret'
-		},
-		fetchImpl: github.fetchImpl,
-		oauthClient: {
-			randomState: () => 'test-state'
-		}
-	});
-});
-
-test('verified GitHub accounts can request password reset email', async (t) => {
-	let resetEmailSent = false;
-	const github = makeGitHubFetch();
-	await withApi(t, async (baseUrl, directory) => {
-		const authorization = await fetch(`${baseUrl}/api/auth/github/start`, { redirect: 'manual' });
-		assert.equal(authorization.status, 302);
-		const callback = await fetch(`${baseUrl}/api/auth/github/callback?code=test-code&state=test-state`, {
-			redirect: 'manual',
-			headers: { Cookie: 'dd_oauth_github=test-state' }
-		});
-		assert.equal(callback.status, 303);
-		assert.equal(new URL(callback.headers.get('location')).searchParams.get('auth'), 'github');
-		const cookies = callback.headers.get('set-cookie');
-		assert.match(cookies, /dd_session=/);
-
-		const users = JSON.parse(await readFile(join(directory, 'auth.json'), 'utf8'));
-		const user = users.find((record) => record.type === 'user' && record.email === 'github@example.com');
-		assert.equal(user.emailVerified, true);
-		assert.equal(user.passwordHash, undefined);
-		assert.deepEqual(user.providerIdentities, [{ provider: 'github', subject: '12345' }]);
-
-		const reset = await fetch(`${baseUrl}/api/auth/password-reset/request`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', Origin: 'https://store.example.com' },
-			body: JSON.stringify({ email: 'github@example.com' })
-		});
-		assert.equal(reset.status, 200);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		assert.equal(resetEmailSent, true);
-	}, {
-		env: {
-			APP_ORIGIN: 'https://store.example.com',
-			GITHUB_CLIENT_ID: 'github-client-id',
-			GITHUB_CLIENT_SECRET: 'github-client-secret'
-		},
-		fetchImpl: github.fetchImpl,
-		deliverPasswordResetEmail: async () => { resetEmailSent = true; },
-		oauthClient: {
-			randomState: () => 'test-state',
 		}
 	});
 });
@@ -1020,5 +862,423 @@ test('reports malformed JSON and unknown routes as client errors', async (t) => 
 
 		const missingResponse = await fetch(`${baseUrl}/api/missing`);
 		assert.equal(missingResponse.status, 404);
+		const removedChatResponse = await fetch(`${baseUrl}/api/chat/completions`, { method: 'POST' });
+		assert.equal(removedChatResponse.status, 404);
 	}, { env: credentials, fetchImpl: paypal.fetchImpl });
+});
+
+const shopOrigin = 'http://localhost:5173';
+const testPassword = 'StrongPassword!123';
+
+async function signUpAndSignIn(baseUrl, email) {
+	const signup = await fetch(`${baseUrl}/api/auth/signup`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Origin: shopOrigin },
+		body: JSON.stringify({ email, password: testPassword })
+	});
+	assert.equal(signup.status, 201);
+	const login = await fetch(`${baseUrl}/api/auth/login`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Origin: shopOrigin },
+		body: JSON.stringify({ email, password: testPassword })
+	});
+	assert.equal(login.status, 200);
+	return { cookie: login.headers.get('set-cookie').split(';', 1)[0], user: (await login.json()).user };
+}
+
+async function placePaidOrder(baseUrl, items = [{ id: 'food-1', size: 'M', quantity: 1 }], cookie) {
+	const created = await fetch(`${baseUrl}/api/paypal/orders`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+		body: JSON.stringify({ customer: { name: 'Test Customer', email: 'customer@example.com' }, items })
+	});
+	assert.equal(created.status, 201);
+	const body = await created.json();
+	const capture = await fetch(`${baseUrl}/api/paypal/orders/${body.id}/capture`, { method: 'POST' });
+	assert.equal(capture.status, 200);
+	return body;
+}
+
+function adminRequest(baseUrl, path, cookie, { method = 'GET', body } = {}) {
+	return fetch(`${baseUrl}${path}`, {
+		method,
+		headers: {
+			Cookie: cookie,
+			...(body ? { 'Content-Type': 'application/json', Origin: shopOrigin } : {})
+		},
+		...(body ? { body: JSON.stringify(body) } : {})
+	});
+}
+
+// Reads Server-Sent Events from a fetch response until `predicate` matches one.
+async function waitForEvent(response, predicate) {
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = '';
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) throw new Error('The event stream ended before the expected event arrived.');
+			buffer += decoder.decode(value, { stream: true });
+			let boundary;
+			while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+				const block = buffer.slice(0, boundary);
+				buffer = buffer.slice(boundary + 2);
+				const event = block.match(/^event: (.+)$/m)?.[1];
+				const data = block.match(/^data: (.+)$/m)?.[1];
+				if (event && data && predicate(event, JSON.parse(data))) return JSON.parse(data);
+			}
+		}
+	} finally {
+		await reader.cancel();
+	}
+}
+
+test('adds delivery fees and per-item tax to quotes and PayPal orders', async (t) => {
+	const paypal = makePayPalFetch();
+	await withApi(t, async (baseUrl, directory) => {
+		const config = await (await fetch(`${baseUrl}/api/config`)).json();
+		assert.deepEqual(config.pricing, { currency: 'USD', deliveryFee: 2.99, freeDeliveryThreshold: 35, taxRate: 7.5 });
+
+		const quoteResponse = await fetch(`${baseUrl}/api/checkout/quote`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ items: [{ id: 'food-1', size: 'M', quantity: 2 }] })
+		});
+		const quote = await quoteResponse.json();
+		assert.equal(quoteResponse.status, 200);
+		// 2 × 14.50 = 29.00; tax 1.09 per unit (7.5% of 14.50, rounded) × 2 = 2.18; delivery 2.99.
+		assert.equal(quote.subtotal, 29);
+		assert.equal(quote.tax, 2.18);
+		assert.equal(quote.deliveryFee, 2.99);
+		assert.equal(quote.total, 34.17);
+
+		const freeDelivery = await (await fetch(`${baseUrl}/api/checkout/quote`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ items: [{ id: 'food-1', size: 'M', quantity: 3 }] })
+		})).json();
+		assert.equal(freeDelivery.deliveryFee, 0);
+
+		const created = await createPayPalOrder(baseUrl, [{ id: 'food-1', size: 'M', quantity: 2 }]);
+		assert.equal(created.status, 201);
+		const { id } = await created.json();
+		const remoteOrder = JSON.parse(paypal.requests.find((request) =>
+			request.url.endsWith('/v2/checkout/orders') && request.method === 'POST').body);
+		const unit = remoteOrder.purchase_units[0];
+		assert.equal(unit.amount.value, '34.17');
+		assert.deepEqual(unit.amount.breakdown, {
+			item_total: { currency_code: 'USD', value: '29.00' },
+			shipping: { currency_code: 'USD', value: '2.99' },
+			tax_total: { currency_code: 'USD', value: '2.18' }
+		});
+		assert.equal(unit.items[0].tax.value, '1.09');
+
+		const capture = await fetch(`${baseUrl}/api/paypal/orders/${id}/capture`, { method: 'POST' });
+		assert.equal(capture.status, 200);
+		const [stored] = JSON.parse(await readFile(join(directory, 'orders.json'), 'utf8'));
+		assert.equal(stored.total, 34.17);
+		assert.equal(stored.fulfillment, 'received');
+	}, {
+		env: { ...credentials, DELIVERY_FEE: '2.99', FREE_DELIVERY_THRESHOLD: '35', TAX_RATE: '7.5' },
+		fetchImpl: paypal.fetchImpl
+	});
+});
+
+test('rejects invalid pricing settings at startup', async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), 'food4u-pricing-'));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const databaseFile = join(directory, 'accounts.sqlite');
+	assert.throws(() => createServer({ databaseFile, env: { TAX_RATE: '80' } }), /TAX_RATE/);
+	assert.throws(() => createServer({ databaseFile, env: { DELIVERY_FEE: 'free' } }), /DELIVERY_FEE/);
+});
+
+test('restricts the admin API to configured admin accounts', async (t) => {
+	const paypal = makePayPalFetch();
+	await withApi(t, async (baseUrl) => {
+		const admin = await signUpAndSignIn(baseUrl, 'owner@example.com');
+		const customer = await signUpAndSignIn(baseUrl, 'customer@example.com');
+		assert.equal(admin.user.isAdmin, true);
+		assert.equal(customer.user.isAdmin, false);
+
+		assert.equal((await fetch(`${baseUrl}/api/admin/orders`)).status, 401);
+		assert.equal((await adminRequest(baseUrl, '/api/admin/orders', customer.cookie)).status, 403);
+		assert.equal((await adminRequest(baseUrl, '/api/admin/menu', customer.cookie)).status, 403);
+		assert.equal((await adminRequest(baseUrl, '/api/admin/menu/food-1', customer.cookie, {
+			method: 'PATCH', body: { price: 1 }
+		})).status, 403);
+
+		const { orderId } = await placePaidOrder(baseUrl);
+		const list = await adminRequest(baseUrl, '/api/admin/orders', admin.cookie);
+		assert.equal(list.status, 200);
+		const { orders } = await list.json();
+		assert.equal(orders.length, 1);
+		assert.equal(orders[0].id, orderId);
+		assert.equal(orders[0].fulfillment, 'received');
+		assert.equal(orders[0].customer.address, '1 Example Street, Lagos, NG');
+		assert.equal('trackingTokenHash' in orders[0], false);
+
+		const invalid = await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+			method: 'PATCH', body: { fulfillment: 'teleported' }
+		});
+		assert.equal(invalid.status, 400);
+		const noOrigin = await fetch(`${baseUrl}/api/admin/orders/${orderId}`, {
+			method: 'PATCH',
+			headers: { Cookie: admin.cookie, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ fulfillment: 'preparing' })
+		});
+		assert.equal(noOrigin.status, 403);
+
+		for (const fulfillment of ['preparing', 'out_for_delivery', 'delivered']) {
+			const update = await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+				method: 'PATCH', body: { fulfillment }
+			});
+			assert.equal(update.status, 200);
+			assert.equal((await update.json()).order.fulfillment, fulfillment);
+		}
+		const afterDelivery = await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+			method: 'PATCH', body: { fulfillment: 'cancelled' }
+		});
+		assert.equal(afterDelivery.status, 409);
+
+		const history = await (await adminRequest(baseUrl, '/api/admin/orders?view=paid', admin.cookie)).json();
+		assert.deepEqual(history.orders[0].fulfillmentHistory.map((entry) => entry.status),
+			['received', 'preparing', 'out_for_delivery', 'delivered']);
+		assert.deepEqual((await (await adminRequest(baseUrl, '/api/admin/orders', admin.cookie)).json()).orders, []);
+	}, { env: { ...credentials, ADMIN_EMAILS: ' Owner@Example.com ' }, fetchImpl: paypal.fetchImpl });
+});
+
+test('refuses fulfillment updates for unpaid orders', async (t) => {
+	const paypal = makePayPalFetch();
+	await withApi(t, async (baseUrl) => {
+		const admin = await signUpAndSignIn(baseUrl, 'owner@example.com');
+		const created = await createPayPalOrder(baseUrl);
+		const { orderId } = await created.json();
+		const unpaid = await (await adminRequest(baseUrl, '/api/admin/orders?view=unpaid', admin.cookie)).json();
+		assert.equal(unpaid.orders.length, 1);
+		const update = await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+			method: 'PATCH', body: { fulfillment: 'preparing' }
+		});
+		assert.equal(update.status, 409);
+	}, { env: { ...credentials, ADMIN_EMAILS: 'owner@example.com' }, fetchImpl: paypal.fetchImpl });
+});
+
+test('applies admin menu prices and availability to the storefront and checkout', async (t) => {
+	const paypal = makePayPalFetch();
+	await withApi(t, async (baseUrl) => {
+		const admin = await signUpAndSignIn(baseUrl, 'owner@example.com');
+		const invalidPrice = await adminRequest(baseUrl, '/api/admin/menu/food-1', admin.cookie, {
+			method: 'PATCH', body: { price: 12.345 }
+		});
+		assert.equal(invalidPrice.status, 400);
+		assert.equal((await adminRequest(baseUrl, '/api/admin/menu/food-999', admin.cookie, {
+			method: 'PATCH', body: { price: 10 }
+		})).status, 404);
+
+		const priced = await adminRequest(baseUrl, '/api/admin/menu/food-1', admin.cookie, {
+			method: 'PATCH', body: { price: 12.25 }
+		});
+		assert.equal(priced.status, 200);
+		assert.equal((await priced.json()).product.price, 12.25);
+		const hidden = await adminRequest(baseUrl, '/api/admin/menu/food-2', admin.cookie, {
+			method: 'PATCH', body: { available: false }
+		});
+		assert.equal((await hidden.json()).product.available, false);
+
+		const catalog = await (await fetch(`${baseUrl}/api/products`)).json();
+		assert.equal(catalog.length, 13);
+		assert.equal(catalog.find((product) => product.id === 'food-1').price, 12.25);
+		assert.equal(catalog.some((product) => product.id === 'food-2'), false);
+		assert.equal('available' in catalog[0], false);
+
+		const { menu } = await (await adminRequest(baseUrl, '/api/admin/menu', admin.cookie)).json();
+		assert.equal(menu.length, 14);
+		assert.equal(menu.find((product) => product.id === 'food-1').basePrice, 14.5);
+
+		const unavailable = await createPayPalOrder(baseUrl, [{ id: 'food-2', size: 'M', quantity: 1 }]);
+		assert.equal(unavailable.status, 409);
+		assert.match((await unavailable.json()).error, /not available/);
+		const order = await createPayPalOrder(baseUrl, [{ id: 'food-1', size: 'M', quantity: 2 }]);
+		assert.equal(order.status, 201);
+		const remoteOrder = JSON.parse(paypal.requests.find((request) =>
+			request.url.endsWith('/v2/checkout/orders') && request.method === 'POST').body);
+		assert.equal(remoteOrder.purchase_units[0].amount.value, '24.50');
+	}, { env: { ...credentials, ADMIN_EMAILS: 'owner@example.com' }, fetchImpl: paypal.fetchImpl });
+});
+
+test('lets customers track orders by token or account and streams live status changes', async (t) => {
+	const paypal = makePayPalFetch();
+	await withApi(t, async (baseUrl) => {
+		const admin = await signUpAndSignIn(baseUrl, 'owner@example.com');
+		const { orderId, trackingToken } = await placePaidOrder(baseUrl);
+		assert.match(trackingToken, /^[A-Za-z0-9_-]{43}$/);
+
+		const tracked = await fetch(`${baseUrl}/api/orders/${orderId}?token=${trackingToken}`);
+		assert.equal(tracked.status, 200);
+		const { order } = await tracked.json();
+		assert.equal(order.fulfillment, 'received');
+		assert.equal('customer' in order, false);
+		assert.equal((await fetch(`${baseUrl}/api/orders/${orderId}?token=${'x'.repeat(43)}`)).status, 404);
+		assert.equal((await fetch(`${baseUrl}/api/orders/${orderId}`)).status, 404);
+		assert.equal((await fetch(`${baseUrl}/api/orders/not-an-order?token=${trackingToken}`)).status, 404);
+		assert.equal((await fetch(`${baseUrl}/api/orders/${orderId}`, { headers: { Cookie: admin.cookie } })).status, 404);
+
+		const stream = await fetch(`${baseUrl}/api/orders/${orderId}/events?token=${trackingToken}`);
+		assert.equal(stream.status, 200);
+		assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+		const adminStream = await adminRequest(baseUrl, '/api/admin/events', admin.cookie);
+		assert.equal(adminStream.status, 200);
+		const customerUpdate = waitForEvent(stream, (event, data) => event === 'order' && data.fulfillment === 'preparing');
+		const adminUpdate = waitForEvent(adminStream, (event, data) => event === 'order' && data.fulfillment === 'preparing');
+		const update = await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+			method: 'PATCH', body: { fulfillment: 'preparing' }
+		});
+		assert.equal(update.status, 200);
+		assert.equal((await customerUpdate).id, orderId);
+		assert.equal((await adminUpdate).customer.name, 'Test Customer');
+	}, { env: { ...credentials, ADMIN_EMAILS: 'owner@example.com' }, fetchImpl: paypal.fetchImpl });
+});
+
+test('streams order updates to the signed-in owner', async (t) => {
+	const paypal = makePayPalFetch();
+	await withApi(t, async (baseUrl) => {
+		const admin = await signUpAndSignIn(baseUrl, 'owner@example.com');
+		const buyer = await signUpAndSignIn(baseUrl, 'buyer@example.com');
+		assert.equal((await fetch(`${baseUrl}/api/account/orders/events`)).status, 401);
+		const { orderId } = await placePaidOrder(baseUrl, undefined, buyer.cookie);
+		const ownOrder = await fetch(`${baseUrl}/api/orders/${orderId}`, { headers: { Cookie: buyer.cookie } });
+		assert.equal(ownOrder.status, 200);
+
+		const stream = await fetch(`${baseUrl}/api/account/orders/events`, { headers: { Cookie: buyer.cookie } });
+		assert.equal(stream.status, 200);
+		const update = waitForEvent(stream, (event, data) => event === 'order' && data.fulfillment === 'out_for_delivery');
+		await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+			method: 'PATCH', body: { fulfillment: 'out_for_delivery' }
+		});
+		const order = await update;
+		assert.equal(order.id, orderId);
+		assert.deepEqual(order.fulfillmentHistory.map((entry) => entry.status), ['received', 'out_for_delivery']);
+
+		const { orders } = await (await fetch(`${baseUrl}/api/account/orders`, { headers: { Cookie: buyer.cookie } })).json();
+		assert.equal(orders[0].fulfillment, 'out_for_delivery');
+		assert.equal(orders[0].subtotal, 14.5);
+	}, { env: { ...credentials, ADMIN_EMAILS: 'owner@example.com' }, fetchImpl: paypal.fetchImpl });
+});
+
+const deliveryCustomer = {
+	name: 'Ada Customer',
+	email: 'ada@example.com',
+	phone: '+234 801 234 5678',
+	address: '12 Admiralty Way, Lekki, Lagos',
+	notes: 'Gate code 4321'
+};
+
+function placeCashOrder(baseUrl, { customer = deliveryCustomer, items = [{ id: 'food-1', size: 'M', quantity: 2 }], headers = {} } = {}) {
+	return fetch(`${baseUrl}/api/orders`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Origin: shopOrigin, ...headers },
+		body: JSON.stringify({ customer, items })
+	});
+}
+
+async function waitFor(check) {
+	for (let attempt = 0; attempt < 50; attempt += 1) {
+		if (check()) return;
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	throw new Error('Timed out waiting for the expected condition.');
+}
+
+test('places pay-on-delivery orders and emails the shop and the customer', async (t) => {
+	const emails = [];
+	await withApi(t, async (baseUrl, directory) => {
+		const config = await (await fetch(`${baseUrl}/api/config`)).json();
+		assert.equal(config.payOnDelivery, true);
+		assert.equal(config.orderEmails, true);
+		assert.equal(config.deliveryEtaMinutes, 40);
+
+		const response = await placeCashOrder(baseUrl);
+		assert.equal(response.status, 201);
+		const { orderId, trackingToken, order } = await response.json();
+		assert.equal(order.status, 'pay_on_delivery');
+		assert.equal(order.paymentMethod, 'cash');
+		assert.equal(order.fulfillment, 'received');
+		assert.equal(order.total, 31.99);
+		const eta = new Date(order.estimatedDeliveryAt).valueOf() - new Date(order.createdAt).valueOf();
+		assert.equal(Math.round(eta / 60000), 40);
+
+		const [stored] = JSON.parse(await readFile(join(directory, 'orders.json'), 'utf8'));
+		assert.equal(stored.customer.phone, '+234 801 234 5678');
+		assert.equal(stored.customer.notes, 'Gate code 4321');
+		assert.equal('trackingToken' in stored, false);
+
+		await waitFor(() => emails.length === 2);
+		const shopEmail = emails.find((email) => email.to === 'kitchen@example.com');
+		assert.match(shopEmail.subject, /^New Food 4 U order #[0-9A-F]{6} · USD 31\.99$/);
+		assert.match(shopEmail.text, /\+234 801 234 5678/);
+		assert.match(shopEmail.text, /Gate code 4321/);
+		assert.match(shopEmail.text, /2 × The Classic Smash/);
+		assert.match(shopEmail.text, /Payment: Pay on delivery/);
+		assert.match(shopEmail.text, /http:\/\/localhost:5173\/admin/);
+		const customerEmail = emails.find((email) => email.to === 'ada@example.com');
+		assert.match(customerEmail.subject, /is confirmed$/);
+		const trackingLink = customerEmail.text.match(/Follow your order live: (\S+)/)[1];
+		const linkUrl = new URL(trackingLink);
+		assert.equal(linkUrl.searchParams.get('track'), orderId);
+		assert.equal(linkUrl.searchParams.get('token'), trackingToken);
+		const tracked = await fetch(`${baseUrl}/api/orders/${orderId}?token=${trackingToken}`);
+		assert.equal(tracked.status, 200);
+	}, {
+		env: { DELIVERY_FEE: '2.99', DELIVERY_ETA_MINUTES: '40', ORDER_NOTIFICATION_EMAIL: 'Kitchen@Example.com' },
+		deliverEmail: async (email) => { emails.push(email); }
+	});
+});
+
+test('validates delivery details and rate-limits pay-on-delivery orders', async (t) => {
+	await withApi(t, async (baseUrl) => {
+		const badPhone = await placeCashOrder(baseUrl, { customer: { ...deliveryCustomer, phone: '12' } });
+		assert.equal(badPhone.status, 400);
+		assert.match((await badPhone.json()).error, /phone/i);
+		const badAddress = await placeCashOrder(baseUrl, { customer: { ...deliveryCustomer, address: 'x' } });
+		assert.equal(badAddress.status, 400);
+		const noOrigin = await placeCashOrder(baseUrl, { headers: { Origin: '' } });
+		assert.equal(noOrigin.status, 403);
+		const unknownDish = await placeCashOrder(baseUrl, { items: [{ id: 'nope', size: 'M', quantity: 1 }] });
+		assert.equal(unknownDish.status, 400);
+		// The three rejected orders above count toward the limit of 5 per 15 minutes
+		// (the origin check runs first, so the request without an origin does not).
+		assert.equal((await placeCashOrder(baseUrl)).status, 201);
+		assert.equal((await placeCashOrder(baseUrl)).status, 201);
+		assert.equal((await placeCashOrder(baseUrl)).status, 429);
+	}, { env: {} });
+});
+
+test('marks pay-on-delivery orders paid when delivered and emails status changes', async (t) => {
+	const emails = [];
+	await withApi(t, async (baseUrl) => {
+		const admin = await signUpAndSignIn(baseUrl, 'owner@example.com');
+		const { orderId } = await (await placeCashOrder(baseUrl)).json();
+		await waitFor(() => emails.length === 2);
+		const list = await (await adminRequest(baseUrl, '/api/admin/orders', admin.cookie)).json();
+		assert.equal(list.orders[0].customer.phone, '+234 801 234 5678');
+		assert.equal(list.orders[0].paymentMethod, 'cash');
+
+		for (const fulfillment of ['preparing', 'out_for_delivery']) {
+			await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, { method: 'PATCH', body: { fulfillment } });
+		}
+		await waitFor(() => emails.length === 3);
+		assert.match(emails[2].subject, /is on its way$/);
+		assert.equal(emails[2].to, 'ada@example.com');
+
+		const delivered = await adminRequest(baseUrl, `/api/admin/orders/${orderId}`, admin.cookie, {
+			method: 'PATCH', body: { fulfillment: 'delivered' }
+		});
+		const { order } = await delivered.json();
+		assert.equal(order.status, 'completed');
+		assert.equal(order.estimatedDeliveryAt, null);
+		assert.equal(emails.length, 3);
+	}, {
+		env: { ADMIN_EMAILS: 'owner@example.com' },
+		deliverEmail: async (email) => { emails.push(email); }
+	});
 });

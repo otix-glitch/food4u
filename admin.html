@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="robots" content="noindex">
+	<title>Food 4 U — Kitchen dashboard</title>
+	<link rel="icon" type="image/jpeg" href="/food-4-u-favicon.jpg">
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@600;700&display=swap" rel="stylesheet">
+	<style>
+		:root {
+			--paper: #fffaf5;
+			--ink: #18181b;
+			--muted: #71717a;
+			--line: #ececec;
+			--surface: #ffffff;
+			--primary: #f97316;
+			--primary-dark: #ea580c;
+			--primary-light: #fff1e6;
+			--ok: #15803d;
+			--ok-light: #e8f6ec;
+			--warn: #b45309;
+			--warn-light: #fdf3e2;
+			--info: #1d4ed8;
+			--info-light: #e8effd;
+			--danger: #b91c1c;
+			--danger-light: #fdeaea;
+			--shadow: 0 6px 20px rgba(24, 24, 27, .06);
+			--display: "Poppins", system-ui, sans-serif;
+			--body: "Inter", system-ui, sans-serif;
+			color-scheme: light;
+		}
+		:root[data-theme="dark"] {
+			--paper: #111111;
+			--ink: #f5f5f5;
+			--muted: #a1a1aa;
+			--line: #2e2e2e;
+			--surface: #1c1c1c;
+			--primary: #ff8a61;
+			--primary-dark: #e56b40;
+			--primary-light: #382416;
+			--ok: #7ad69a;
+			--ok-light: #17301f;
+			--warn: #f3b866;
+			--warn-light: #36280f;
+			--info: #9cb8ff;
+			--info-light: #18233d;
+			--danger: #ff9a8f;
+			--danger-light: #3a1715;
+			--shadow: 0 6px 20px rgba(0, 0, 0, .35);
+			color-scheme: dark;
+		}
+		* { box-sizing: border-box; }
+		body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--body); }
+		button, input, select { font: inherit; color: inherit; }
+		button { cursor: pointer; }
+		:where(a, button, input, select):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+		a { color: inherit; }
+		.admin-header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px max(4%, 16px); border-bottom: 1px solid var(--line); background: var(--surface); }
+		.brand { font-family: var(--display); font-size: 20px; font-weight: 700; letter-spacing: -.05em; text-decoration: none; }
+		.brand span { color: var(--primary); }
+		.brand small { margin-left: 8px; color: var(--muted); font-family: var(--body); font-size: 12px; font-weight: 600; letter-spacing: 0; }
+		.tabs { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+		.tabs button { padding: 7px 14px; border: 0; border-radius: 9px; background: transparent; font-weight: 600; }
+		.tabs button[aria-selected="true"] { background: var(--surface); box-shadow: var(--shadow); }
+		.header-end { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+		.live { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 600; }
+		.live::before { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); content: ""; }
+		.live[data-state="live"] { color: var(--ok); }
+		.live[data-state="live"]::before { background: var(--ok); box-shadow: 0 0 0 4px var(--ok-light); }
+		.live[data-state="reconnecting"] { color: var(--warn); }
+		.live[data-state="reconnecting"]::before { background: var(--warn); }
+		.header-end a { color: var(--muted); font-size: 12px; font-weight: 600; text-decoration: none; }
+		.header-end a:hover { color: var(--primary); }
+		main { max-width: 1320px; margin: 0 auto; padding: 26px max(4%, 16px) 60px; }
+		.gate { max-width: 460px; margin: 70px auto; padding: 28px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); text-align: center; box-shadow: var(--shadow); }
+		.gate h1 { margin: 0 0 8px; font-family: var(--display); font-size: 22px; }
+		.gate p { margin: 0 0 18px; color: var(--muted); }
+		.gate code { padding: 1px 5px; border-radius: 5px; background: var(--paper); font-size: 12px; }
+		.button { display: inline-flex; min-height: 38px; align-items: center; justify-content: center; gap: 6px; padding: 0 15px; border: 1px solid transparent; border-radius: 10px; background: var(--primary); color: #fff; font-size: 13px; font-weight: 600; text-decoration: none; }
+		.button:hover:not(:disabled) { background: var(--primary-dark); }
+		.button:disabled { cursor: not-allowed; opacity: .5; }
+		.button.secondary { border-color: var(--line); background: transparent; color: var(--ink); }
+		.button.secondary:hover:not(:disabled) { border-color: var(--ink); background: transparent; }
+		.button.danger { border-color: var(--danger-light); background: var(--danger-light); color: var(--danger); }
+		.button.danger:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-light); }
+		:root[data-theme="dark"] .button:not(.secondary):not(.danger) { color: #18181b; }
+		.toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
+		.toolbar h1 { margin: 0; font-family: var(--display); font-size: clamp(24px, 3vw, 30px); letter-spacing: -.03em; }
+		.toolbar p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+		.segmented { display: flex; flex-wrap: wrap; gap: 6px; }
+		.segmented button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; font-weight: 600; }
+		.segmented button[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+		.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+		.stat { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+		.stat span { display: block; color: var(--muted); font-size: 12px; font-weight: 600; }
+		.stat strong { display: block; margin-top: 2px; font-family: var(--display); font-size: 26px; font-variant-numeric: tabular-nums; }
+		.order-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 14px; }
+		.order-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
+		.order-card.is-new { border-color: var(--primary); animation: arrive 1.6s ease-out; }
+		@keyframes arrive { from { box-shadow: 0 0 0 6px var(--primary-light); } to { box-shadow: var(--shadow); } }
+		.order-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+		.order-id { font-family: var(--display); font-size: 16px; font-weight: 700; }
+		.order-time { color: var(--muted); font-size: 12px; }
+		.order-total { font-family: var(--display); font-size: 17px; font-weight: 700; white-space: nowrap; }
+		.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+		.chip { padding: 3px 9px; border-radius: 999px; background: var(--paper); color: var(--muted); font-size: 11px; font-weight: 700; }
+		.chip[data-tone="new"] { background: var(--primary-light); color: var(--primary-dark); }
+		.chip[data-tone="info"] { background: var(--info-light); color: var(--info); }
+		.chip[data-tone="warn"] { background: var(--warn-light); color: var(--warn); }
+		.chip[data-tone="ok"] { background: var(--ok-light); color: var(--ok); }
+		.chip[data-tone="danger"] { background: var(--danger-light); color: var(--danger); }
+		:root[data-theme="dark"] .chip[data-tone="new"] { color: var(--primary); }
+		.customer { display: grid; gap: 1px; font-size: 13px; }
+		.customer strong { font-weight: 600; }
+		.customer span { color: var(--muted); overflow-wrap: anywhere; }
+		.customer .phone { width: fit-content; color: var(--primary-dark); font-weight: 600; text-decoration: none; }
+		.customer .phone:hover { text-decoration: underline; }
+		.customer .notes { margin-top: 3px; padding: 5px 8px; border-radius: 8px; background: var(--warn-light); color: var(--warn); }
+		:root[data-theme="dark"] .customer .phone { color: var(--primary); }
+		.sound-toggle { padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 12px; font-weight: 600; }
+		.sound-toggle[aria-pressed="false"] { color: var(--muted); }
+		.items { margin: 0; padding: 10px 0; border-block: 1px solid var(--line); list-style: none; font-size: 13px; }
+		.items li { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+		.items li span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+		.totals { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
+		.totals div { display: flex; justify-content: space-between; }
+		.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+		.actions .button { flex: 1 1 auto; }
+		.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 10px; background: var(--danger-light); color: var(--danger); font-size: 12px; font-weight: 600; }
+		.confirm .button { flex: 0 0 auto; min-height: 32px; }
+		.empty { padding: 50px 20px; border: 1px dashed var(--line); border-radius: 16px; color: var(--muted); text-align: center; }
+		.error { color: var(--danger); font-size: 12px; }
+		.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+		table { width: 100%; min-width: 680px; border-collapse: collapse; }
+		th, td { padding: 11px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+		th { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+		tbody tr:last-child td { border-bottom: 0; }
+		tr.is-unavailable td:not(:last-child) { opacity: .55; }
+		.dish { display: flex; align-items: center; gap: 12px; }
+		.dish img { width: 46px; height: 46px; flex: 0 0 46px; border-radius: 10px; object-fit: cover; background: var(--line); }
+		.dish strong { display: block; font-weight: 600; }
+		.dish span { color: var(--muted); font-size: 12px; text-transform: capitalize; }
+		.price-input { display: inline-flex; align-items: center; gap: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+		.price-input input { width: 80px; height: 36px; border: 0; outline: 0; background: transparent; font-variant-numeric: tabular-nums; }
+		.price-input:focus-within { border-color: var(--primary); }
+		.base-price { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+		.switch { position: relative; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
+		.switch input { position: absolute; opacity: 0; }
+		.switch-track { position: relative; width: 38px; height: 22px; border-radius: 999px; background: var(--line); transition: background .15s; }
+		.switch-track::after { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; content: ""; transition: transform .15s; }
+		.switch input:checked + .switch-track { background: var(--ok); }
+		.switch input:checked + .switch-track::after { transform: translateX(16px); }
+		.switch input:focus-visible + .switch-track { outline: 2px solid var(--primary); outline-offset: 2px; }
+		.row-status { min-width: 70px; color: var(--muted); font-size: 12px; }
+		.row-status[data-error="true"] { color: var(--danger); }
+		.toast { position: fixed; right: 18px; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 20; max-width: min(360px, calc(100vw - 36px)); padding: 12px 16px; border-radius: 12px; background: var(--ink); color: var(--paper); font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s, transform .2s; }
+		.toast.is-visible { opacity: 1; transform: none; }
+		[hidden] { display: none !important; }
+		.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+		@media (max-width: 720px) {
+			.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+			.header-end { width: 100%; justify-content: space-between; margin-left: 0; }
+		}
+		@media (prefers-reduced-motion: reduce) {
+			*, *::before, *::after { animation: none !important; transition: none !important; }
+		}
+	</style>
+</head>
+<body>
+	<header class="admin-header">
+		<a class="brand" href="/admin.html">FOOD<span>4</span>U<small>Kitchen</small></a>
+		<nav class="tabs" role="tablist" aria-label="Dashboard sections" hidden id="tabs">
+			<button type="button" role="tab" id="tab-orders" aria-controls="panel-orders" aria-selected="true">Orders</button>
+			<button type="button" role="tab" id="tab-menu" aria-controls="panel-menu" aria-selected="false">Menu</button>
+		</nav>
+		<div class="header-end">
+			<span class="live" id="live-status" data-state="off" role="status">Connecting…</span>
+			<button class="sound-toggle" id="sound-toggle" type="button" aria-pressed="true" hidden>Sound on</button>
+			<a href="/">← Back to store</a>
+		</div>
+	</header>
+
+	<main>
+		<section class="gate" id="gate" aria-live="polite">
+			<h1 id="gate-title">Loading the dashboard…</h1>
+			<p id="gate-message">Checking your account.</p>
+			<a class="button" id="gate-action" href="/" hidden>Go to the store to sign in</a>
+		</section>
+
+		<section id="panel-orders" role="tabpanel" aria-labelledby="tab-orders" hidden>
+			<div class="toolbar">
+				<div><h1>Orders</h1><p id="orders-summary">Loading orders…</p></div>
+				<div class="segmented" role="group" aria-label="Show orders">
+					<button type="button" data-view="active" aria-pressed="true">Active</button>
+					<button type="button" data-view="paid" aria-pressed="false">All paid</button>
+					<button type="button" data-view="unpaid" aria-pressed="false">Awaiting payment</button>
+					<button type="button" data-view="all" aria-pressed="false">Everything</button>
+				</div>
+			</div>
+			<div class="stats" id="stats" aria-label="Active order counts">
+				<div class="stat"><span>New</span><strong data-stat="received">0</strong></div>
+				<div class="stat"><span>Preparing</span><strong data-stat="preparing">0</strong></div>
+				<div class="stat"><span>Out for delivery</span><strong data-stat="out_for_delivery">0</strong></div>
+				<div class="stat"><span>Delivered today</span><strong data-stat="delivered_today">0</strong></div>
+			</div>
+			<div class="order-grid" id="orders" aria-live="polite"></div>
+		</section>
+
+		<section id="panel-menu" role="tabpanel" aria-labelledby="tab-menu" hidden>
+			<div class="toolbar">
+				<div><h1>Menu</h1><p>Change a dish's price or take it off the menu. Changes apply to new orders straight away.</p></div>
+			</div>
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th scope="col">Dish</th><th scope="col">Price</th><th scope="col">On the menu</th><th scope="col"><span class="visually-hidden">Save</span></th></tr></thead>
+					<tbody id="menu-rows"></tbody>
+				</table>
+			</div>
+		</section>
+	</main>
+
+	<div class="toast" id="toast" role="status" aria-live="polite"></div>
+	<script type="module" src="/src/admin.js"></script>
+</body>
+</html>

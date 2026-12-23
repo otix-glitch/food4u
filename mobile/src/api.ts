@@ -16,15 +16,53 @@ export type AccountData = {
   updatedAt: string | null;
 };
 export type PayPalSettings = { enabled: boolean; currency: string; environment: string };
-export type MobileOrder = { id: string; approvalUrl: string };
+export type MobileOrder = { id: string; approvalUrl: string; orderId: string; trackingToken: string };
 export type CapturedOrder = { status: string; orderId: string; shippingAddressReceived: boolean };
+export type Fulfillment = 'received' | 'preparing' | 'out_for_delivery' | 'delivered' | 'cancelled';
 export type AccountOrder = {
   id: string;
   createdAt: string;
   status: string;
+  fulfillment: Fulfillment | null;
   currency: string;
   total: number;
 };
+export type CheckoutQuote = {
+  currency: string;
+  subtotal: number;
+  deliveryFee: number;
+  tax: number;
+  taxRate: number;
+  total: number;
+};
+export type TrackedOrder = { orderId: string; trackingToken: string };
+
+const fulfillmentValues = new Set(['received', 'preparing', 'out_for_delivery', 'delivered', 'cancelled']);
+
+function readFulfillment(value: unknown): Fulfillment | null {
+  return typeof value === 'string' && fulfillmentValues.has(value) ? value as Fulfillment : null;
+}
+
+export function describeOrderStatus(order: Pick<AccountOrder, 'status' | 'fulfillment'>) {
+  if (order.status === 'created') return 'Awaiting payment';
+  if (order.status === 'refunded') return 'Refunded';
+  if (order.status === 'reversed') return 'Payment reversed';
+  switch (order.fulfillment) {
+    case 'received': return 'Order received';
+    case 'preparing': return 'Being prepared';
+    case 'out_for_delivery': return 'On its way';
+    case 'delivered': return 'Delivered';
+    case 'cancelled': return 'Cancelled';
+    default: return 'Paid';
+  }
+}
+
+export function isOrderFinished(order: Pick<AccountOrder, 'status' | 'fulfillment'>) {
+  return order.fulfillment === 'delivered'
+    || order.fulfillment === 'cancelled'
+    || order.status === 'refunded'
+    || order.status === 'reversed';
+}
 
 export class ApiRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -175,20 +213,68 @@ export async function getAccountOrders(token: string): Promise<AccountOrder[]> {
   if (!isRecord(result) || !Array.isArray(result.orders)) {
     throw new Error('The account service returned invalid order history.');
   }
-  const orders = result.orders.filter(
-    (order): order is AccountOrder =>
-      isRecord(order)
-      && typeof order.id === 'string'
-      && typeof order.createdAt === 'string'
-      && typeof order.status === 'string'
-      && typeof order.currency === 'string'
-      && typeof order.total === 'number'
-      && Number.isFinite(order.total),
-  );
+  const orders = result.orders.flatMap((order) => {
+    const parsed = readAccountOrder(order);
+    return parsed ? [parsed] : [];
+  });
   if (orders.length !== result.orders.length) {
     throw new Error('The account service returned invalid order history.');
   }
   return orders;
+}
+
+function readAccountOrder(order: unknown): AccountOrder | null {
+  if (
+    !isRecord(order)
+    || typeof order.id !== 'string'
+    || typeof order.createdAt !== 'string'
+    || typeof order.status !== 'string'
+    || typeof order.currency !== 'string'
+    || typeof order.total !== 'number'
+    || !Number.isFinite(order.total)
+  ) {
+    return null;
+  }
+  return {
+    id: order.id,
+    createdAt: order.createdAt,
+    status: order.status,
+    fulfillment: readFulfillment(order.fulfillment),
+    currency: order.currency,
+    total: order.total,
+  };
+}
+
+export async function getCheckoutQuote(
+  items: { id: string; size: string; quantity: number }[],
+): Promise<CheckoutQuote> {
+  const result = await apiRequest('/api/checkout/quote', { method: 'POST', body: { items } });
+  const numbers = ['subtotal', 'deliveryFee', 'tax', 'taxRate', 'total'] as const;
+  if (
+    !isRecord(result)
+    || typeof result.currency !== 'string'
+    || numbers.some((key) => typeof result[key] !== 'number' || !Number.isFinite(result[key]))
+  ) {
+    throw new Error('The checkout service returned an invalid price.');
+  }
+  return {
+    currency: result.currency,
+    subtotal: result.subtotal as number,
+    deliveryFee: result.deliveryFee as number,
+    tax: result.tax as number,
+    taxRate: result.taxRate as number,
+    total: result.total as number,
+  };
+}
+
+export async function getTrackedOrder(tracked: TrackedOrder, token: string | null): Promise<AccountOrder> {
+  const query = new URLSearchParams({ token: tracked.trackingToken }).toString();
+  const result = await apiRequest(`/api/orders/${encodeURIComponent(tracked.orderId)}?${query}`, {
+    token: token ?? undefined,
+  });
+  const order = isRecord(result) ? readAccountOrder(result.order) : null;
+  if (!order) throw new Error('The order tracking service returned an invalid response.');
+  return order;
 }
 
 export async function createPayPalOrder(
@@ -201,14 +287,25 @@ export async function createPayPalOrder(
     token: token ?? undefined,
     body: { customer, items },
   });
-  if (!isRecord(result) || typeof result.id !== 'string' || typeof result.approvalUrl !== 'string') {
+  if (
+    !isRecord(result)
+    || typeof result.id !== 'string'
+    || typeof result.approvalUrl !== 'string'
+    || typeof result.orderId !== 'string'
+    || typeof result.trackingToken !== 'string'
+  ) {
     throw new Error('The checkout service returned an invalid PayPal order.');
   }
   const approvalUrl = new URL(result.approvalUrl);
   if (approvalUrl.protocol !== 'https:') {
     throw new Error('The checkout service returned an unsafe PayPal URL.');
   }
-  return { id: result.id, approvalUrl: approvalUrl.href };
+  return {
+    id: result.id,
+    approvalUrl: approvalUrl.href,
+    orderId: result.orderId,
+    trackingToken: result.trackingToken,
+  };
 }
 
 export async function capturePayPalOrder(token: string | null, orderId: string): Promise<CapturedOrder> {

@@ -1,188 +1,172 @@
 # Food 4 U
 
-A responsive food delivery demo called Food 4 U, built with HTML, CSS, and vanilla JavaScript. Its Node.js backend serves a locally photographed menu and supports self-hosted email/password accounts, Google and GitHub sign-in, PayPal checkout, and a real order flow with persistent customer data.
+A responsive food delivery demo. The storefront is built with HTML, CSS, and
+vanilla JavaScript (served by Vite), backed by a dependency-light Node.js API
+that serves a locally photographed menu and handles accounts, orders, and
+PayPal checkout. An Expo app in `mobile/` brings the same menu to Android and
+iOS.
 
-## What's new
+![Cheeseburger from the Food 4 U menu](public/assets/food/burger-classic.jpg)
 
-This release adds the customer account and checkout flow: shoppers can sign up, sign in, recover passwords by email, and keep cart and saved-item data synced to their account. The API also supports optional OAuth sign-in, PayPal sandbox checkout, and secure session handling for authenticated users.
+## Features
 
-The storefront still includes browsing, category filtering, search, sorting, favorites, and the local demo experience, but the backend now supports account-aware persistence instead of relying on browser-only state alone.
+- **Menu browsing:** category filters, search, sorting, and saved dishes (favorites).
+- **Accounts:** self-hosted email/password sign-up and sign-in, with optional Google sign-in and password reset by email.
+- **Synced data:** signed-in customers keep their cart and favorites on the server. Guest carts stay in the browser.
+- **Pay on delivery:** customers order on the website with their phone, address and delivery notes, and pay the rider in cash or by transfer.
+- **Order emails:** you get an email for every new order; customers get a confirmation with a tracking link, and another when the rider leaves.
+- **Checkout:** PayPal (sandbox or live). The server prices each order from the menu, adds delivery and tax, and captures payment only after approval.
+- **Kitchen dashboard:** an admin page at `/admin` for moving orders through their statuses and changing menu prices and availability. New orders appear live.
+- **Live order tracking:** an illustrated tracking screen (chef at the stove, rider on a scooter, food at the door) with an estimated arrival time. It updates by itself as the kitchen moves the order along.
+- **Mobile app:** an Expo (React Native) app for Android and iOS that uses the same API.
 
-## Run locally
+## Contents
 
-Requirements: Node.js 20.19+.
+- [Quick start](#quick-start)
+- [Project structure](#project-structure)
+- [Configuration](#configuration)
+- [Customer accounts](#customer-accounts)
+- [PayPal payments](#paypal-payments)
+- [Pay on delivery and order emails](#pay-on-delivery-and-order-emails)
+- [Delivery fees and tax](#delivery-fees-and-tax)
+- [Kitchen dashboard](#kitchen-dashboard)
+- [Live order tracking](#live-order-tracking)
+- [Testing on other devices](#testing-on-other-devices)
+- [Deploy a public preview](#deploy-a-public-preview)
+- [Mobile app](#mobile-app-android-and-ios)
+- [API reference](#api-reference)
+- [Tests and CI](#tests-and-ci)
+- [Data and security notes](#data-and-security-notes)
 
-Install the project dependencies:
+## Quick start
+
+Requirements: **Node.js 20.19+**.
 
 ```sh
 npm install
+cp .env.example .env        # PowerShell: Copy-Item .env.example .env
 ```
 
-## Mobile app (Android and iOS)
+Every setting in `.env` is optional for local development. Without any
+credentials the storefront runs, and Google sign-in, password reset, and PayPal
+checkout stay hidden or disabled.
 
-The Expo app lives in `mobile/` and reuses the storefront API. It currently
-supports menu browsing, search, category filters, saved dishes, account sign-in,
-account order history, a locally persisted order, and PayPal checkout when
-enabled by the API.
-
-Install and start the mobile app:
+Start the API and the storefront in two terminals:
 
 ```sh
-cd mobile
-npm install
-Copy-Item .env.example .env
-npm start
-```
-
-Set `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_ASSET_URL` in `mobile/.env` to
-addresses reachable from the device. The example uses Android Emulator host
-addresses. For a physical phone, replace `10.0.2.2` with this computer's LAN
-IPv4 address, bind the API to `0.0.0.0` (`$env:HOST='0.0.0.0'; npm run api`),
-and allow its port through Windows Firewall on a private network. For iOS
-Simulator, use `http://127.0.0.1:3001` and `http://127.0.0.1:5173`. Keep the
-API and Vite servers running while developing. Use HTTPS endpoints for a
-deployed build.
-
-Use Expo Go to preview on a device. Native release builds use EAS Build.
-
-To preview the mobile app in a desktop browser, set `EXPO_PUBLIC_API_URL` and
-`EXPO_PUBLIC_ASSET_URL` in `mobile/.env` to the public HTTPS preview service,
-then run `npx expo start --web` from `mobile/` with `APP_VARIANT=demo` and
-`EXPO_PUBLIC_DEMO_MODE=true`. The preview API allows browser requests from
-Expo's default localhost web origins and remains limited to demo features.
-
-### Free Android demo build
-
-The `uptodown-demo` EAS profile creates an installable Android APK for
-menu-browsing demos only. It hides account features and disables checkout.
-It requires a public HTTPS preview API URL; the free Render preview is not
-suitable for customer accounts, payments, or durable orders. Configure
-`EXPO_PUBLIC_API_URL` in the Expo project's **preview** environment, then from
-`mobile/` run:
-
-```sh
-npx eas-cli@latest login
-npx eas-cli@latest build --profile uptodown-demo --platform android
-```
-
-The resulting APK can be tested on a device before uploading it through the
-Uptodown Developers Console. Confirm Uptodown's current package, signing, and
-listing requirements in the console. Do not present this demo as a live
-ordering service.
-
-### Prepare a store release
-
-Production builds intentionally fail until the required release settings are
-configured. Create a public HTTPS API deployment and privacy policy first, then
-set these variables in the Expo project's **production** environment (never
-commit store credentials):
-
-- `EXPO_PUBLIC_API_URL`: deployed API base URL.
-- `PRIVACY_POLICY_URL`: public privacy policy URL.
-- `ANDROID_PACKAGE`: final Android application ID using a domain you control.
-- `IOS_BUNDLE_IDENTIFIER`: final iOS bundle ID using a domain you control.
-
-The app also needs active Expo, Google Play Console, and Apple Developer
-accounts. From `mobile/`, sign in to Expo, configure the project with EAS, then
-build both platforms:
-
-```sh
-npx eas-cli@latest login
-npx eas-cli@latest build:configure
-npx eas-cli@latest build --profile production --platform all
-```
-
-Review the signed builds on real Android and iOS devices, and verify production
-API access, account recovery email delivery, PayPal sandbox/live settings, and
-order capture before submitting. Configure each store's listing, screenshots,
-support contact, privacy disclosures, age rating, and tax/business details in
-its console. Apple builds require App Store Connect access; EAS can build them
-remotely from Windows. Only submit after the store listing and privacy/data
-disclosures are complete:
-
-```sh
-npx eas-cli@latest submit --platform android --profile production
-npx eas-cli@latest submit --platform ios --profile production
-```
-
-The Android submit profile currently targets the Play Console internal testing
-track. Store submission credentials are configured through the respective
-consoles/EAS, not checked into this repository.
-
-For local account or OAuth configuration, copy `.env.example` to `.env` and add credentials there. Never commit `.env`; it can contain private provider and payment secrets.
-
-The storefront's menu assistant uses an OpenAI-compatible chat completions server. Set `LLM_API_KEY` in `.env`; `LLM_API_BASE_URL` defaults to `http://127.0.0.1:31415/v1` and `LLM_MODEL` defaults to `auto` so the gateway can choose an available configured route. Set `LLM_MODEL` to a specific model such as `qwen3.8-27b` to pin it. Both `npm run api` and `npm start` load `.env`. Restart the backend after changing these settings. The browser sends chat messages to the backend, which keeps the bearer key private and adds the current menu to the assistant context. For a Render deployment, set `LLM_API_KEY` and `LLM_API_BASE_URL` in the service environment; the configured chat server must be reachable from Render, since `127.0.0.1` there refers to the Render instance. Rotate any key that has been shared in a conversation before adding it to `.env` or a deployment setting.
-
-Start the backend and storefront in separate terminals from the project directory:
-
-```sh
-npm run api
+npm run api    # API on http://127.0.0.1:3001
 ```
 
 ```sh
-npm run dev
+npm run dev    # Storefront on http://localhost:5173 (proxies /api to the API)
 ```
 
-The development server listens on all network interfaces. To use the app on a
-phone or another device on the same Wi-Fi, find this computer's IPv4 address
-with `ipconfig` and open `http://<computer-ip>:5173` on that device. Keep both
-servers running, and allow Node.js through Windows Firewall on private networks
-if prompted. Guest Wi-Fi or router client isolation may prevent devices from
-reaching each other.
+| Script            | What it does                                                  |
+| ----------------- | ------------------------------------------------------------- |
+| `npm run dev`     | Vite dev server with live reload, listening on all interfaces |
+| `npm run api`     | Starts the API and loads `.env` if it exists                  |
+| `npm start`       | Same as `api`; used in production                             |
+| `npm run build`   | Production build of the storefront into `dist/`               |
+| `npm run preview` | Serves the built `dist/` locally                              |
+| `npm test`        | Runs the Node.js test suite                                   |
 
-This makes the storefront available on the local network; it does not make
-OAuth callbacks work on other devices. The app builds OAuth callback URLs from
-`APP_ORIGIN`, and `localhost` or `127.0.0.1` always refers to the device using
-the browser. For OAuth on multiple devices, use one public HTTPS origin (for
-example, a stable custom-domain tunnel or an account-enabled deployment), set
-`APP_ORIGIN` to that exact origin, and register the matching callback URL with
-each provider. A temporary tunnel URL must be updated in `.env` and the OAuth
-provider settings if it changes.
+## Project structure
 
-The Render Blueprint below is a public preview, not an account-enabled
-deployment: it disables customer accounts and PayPal checkout. It cannot be
-used for OAuth sign-in without changing the deployment configuration.
+```
+.
+├── index.html          Storefront page (UI, styles, client logic)
+├── admin.html          Kitchen dashboard page (served at /admin)
+├── src/auth.js         Browser-side account, sign-in, and order-tracking code
+├── src/admin.js        Kitchen dashboard logic
+├── src/tracking.js     Order tracking screen and its illustrations
+├── server.js           API server: auth, account data, orders, PayPal, static files
+├── server/catalog.js   Menu catalog served by /api/products
+├── server.test.js      API tests (node --test)
+├── public/             Static assets: menu photos, favicon
+├── data/               Runtime data (git-ignored): accounts, sessions, orders
+├── mobile/             Expo app for Android and iOS
+├── render.yaml         Render Blueprint for the public preview
+└── vite.config.js      Dev server config and /api proxy
+```
 
-## Deploy a public preview
+## Configuration
 
-The Render Blueprint in `render.yaml` builds and serves the storefront and API from one web service. Connect the repository to Render and create a Blueprint instance. The preview disables customer accounts and PayPal checkout; do not add live payment credentials to this preview.
+Settings come from `.env` locally and from deployment secrets in production.
+Never commit `.env`.
 
-Render's free web service may spin down after inactivity, so it is suitable for a public preview but not an always-on store. Free instances can also have ephemeral storage. Accounts and checkout are disabled to avoid relying on that storage. Upgrade to an always-on plan and choose durable storage before enabling customer accounts or payments.
+| Variable                                    | Purpose                                                                                                 |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `PORT`, `HOST`                              | API listen address. Defaults to `3001` on `127.0.0.1`.                                                  |
+| `NODE_ENV`                                  | `production` requires `APP_ORIGIN` and marks session cookies `Secure`.                                  |
+| `APP_MODE`                                  | `preview` turns off accounts and checkout (used by the Render Blueprint).                               |
+| `APP_ORIGIN`                                | Exact public origin of the storefront, e.g. `https://shop.example.com`. Used for OAuth and reset links. |
+| `AUTH_COOKIE_SECURE`                        | `true` forces `Secure` cookies outside production.                                                      |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`  | Turn on Google sign-in.                                                                                 |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`     | Mail server for password reset emails.                                                                  |
+| `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`   | Mail credentials and sender address.                                                                    |
+| `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`  | Turn on PayPal checkout.                                                                                |
+| `PAYPAL_ENV`                                | `sandbox` (default) or `live`.                                                                          |
+| `PAYPAL_CURRENCY`                           | Checkout currency (default `USD`).                                                                      |
+| `PAYPAL_WEBHOOK_ID`                         | Turns on verified PayPal webhook handling.                                                              |
+| `ADMIN_EMAILS`                              | Comma-separated account emails that can open the kitchen dashboard.                                     |
+| `DELIVERY_FEE`                              | Flat delivery fee per order, e.g. `2.99`. Default `0`.                                                  |
+| `FREE_DELIVERY_THRESHOLD`                   | Orders with a subtotal at or above this get free delivery. `0` (default) turns it off.                  |
+| `TAX_RATE`                                  | Tax percentage added to item prices, e.g. `7.5`. Default `0`.                                           |
+| `PAY_ON_DELIVERY`                           | `false` turns off pay-on-delivery ordering on the website. On by default (off in preview mode).         |
+| `ORDER_NOTIFICATION_EMAIL`                  | Comma-separated emails that receive new orders. Defaults to `ADMIN_EMAILS`. Needs SMTP.                 |
+| `DELIVERY_ETA_MINUTES`                      | Minutes from order to estimated arrival, shown to customers and the kitchen. Default `35`.              |
 
-### Customer email accounts
+Restart the API after you change `.env`.
 
-The built-in account feature does not need Supabase or another identity provider. Customers can create an account and sign in using an email address and a password of at least 12 characters. The backend stores a salted scrypt password hash (never the raw password) and issues a random, `HttpOnly`, `SameSite=Strict` session cookie. Sessions last up to seven days and a new sign-in replaces the account's previous session.
+## Customer accounts
 
-Account credentials and reset tokens are stored in `data/auth.json`, which is git-ignored. Per-user cart and favorites are kept in `data/accounts.sqlite`, using SQLite for reliable account-scoped data. This local setup is intended for development and testing; before opening registration to customers, move to a durable, access-controlled database and configure backups. On production, set `APP_ORIGIN` to the exact public HTTPS origin of the storefront (for example, `https://shop.example.com`). Production mode requires this setting and marks session cookies `Secure`. Local development can leave it unset.
+### Email and password
 
-Email/password signup addresses are not verified. Password reset is supported when SMTP delivery is configured. Set `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM`, then either set both `SMTP_USER` and `SMTP_PASSWORD` or leave both blank for a trusted relay. Use `SMTP_SECURE=true` for implicit TLS (normally port 465); port 587 uses STARTTLS. Reset links are single-use, expire after 15 minutes, and invalidate existing sessions when used. Reset requests are rate-limited with other account mutations and return the same response whether or not an account exists. Password reset is unavailable in the public preview and when SMTP is not configured. For multi-instance production hosting, use shared rate limiting and persistent account storage.
+Accounts are self-hosted. No Supabase or other identity provider is needed.
 
-Example SMTP configuration:
+- Passwords must be at least 12 characters and are stored only as salted scrypt hashes.
+- Sessions use a random `HttpOnly`, `SameSite=Strict` cookie and last up to seven days. Signing in replaces the account's previous session.
+- Email addresses are not verified at sign-up.
+- Credentials and reset tokens are stored in `data/auth.json`. Per-user cart and favorites are stored in `data/accounts.sqlite`. Both files are git-ignored.
+
+This storage is meant for development and testing. Before you open
+registration to real customers, move it to a durable, access-controlled
+database with backups.
+
+### Password reset (SMTP)
+
+Password reset works only when SMTP is configured. Without SMTP, and in the
+public preview, it is unavailable.
 
 ```dotenv
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
-SMTP_SECURE=false
-SMTP_USER=your-smtp-user
+SMTP_SECURE=false        # true for implicit TLS (normally port 465); 587 uses STARTTLS
+SMTP_USER=your-smtp-user # leave both user and password blank for a trusted relay
 SMTP_PASSWORD=your-smtp-password
 SMTP_FROM=Food 4 U <support@example.com>
 ```
 
-Keep SMTP credentials private and configure them as deployment secrets in production. Delivery failures are logged by the API, and undelivered reset tokens are revoked.
+- Reset links can be used once and expire after 15 minutes.
+- Using a link signs out the account's existing sessions.
+- A reset request gets the same response whether or not the account exists, and requests are rate-limited.
+- When delivery fails, the API logs the error and revokes the unsent token.
 
-### Google and GitHub sign-in
+### Google sign-in (optional)
 
-Email/password sign-in remains available. To enable Google, create a Google OAuth **Web application** client and configure its authorized redirect URI as `${APP_ORIGIN}/api/auth/google/callback`. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+1. Create a Google OAuth **Web application** client.
+2. Add the authorized redirect URI `${APP_ORIGIN}/api/auth/google/callback`. For local development, `APP_ORIGIN` defaults to `http://127.0.0.1:5173`.
+3. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 
-To enable GitHub, create an OAuth App in GitHub **Settings → Developer settings → OAuth Apps**. Set its homepage URL to your storefront and its callback URL to `${APP_ORIGIN}/api/auth/github/callback`, then set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. GitHub sign-in requests the `user:email` scope and uses a verified email returned by GitHub; keep the client secret on the server.
+The Google button appears only when both values are set. Sign-in uses the
+authorization code flow with PKCE, state, and nonce checks. OAuth transaction
+state is kept in memory in the API process, so run a single API instance unless
+you move that state to shared storage.
 
-Set `APP_ORIGIN` to the exact storefront origin used by customers and register callback URLs with the same scheme, host, and port. Local development defaults to `http://127.0.0.1:5173`; configure the matching callback URL in each provider. Google uses authorization code flow with PKCE, state, and nonce checks. GitHub uses authorization code flow with state validation. Provider settings are optional, and their buttons appear only when configured. Keep all provider secrets in ignored `.env` locally and deployment secrets in production. OAuth transaction state is held in the API process, so run one API instance unless that state is moved to shared storage.
+## PayPal payments
 
-### Configure PayPal sandbox payments
-
-1. Create a PayPal developer account and a **sandbox REST app**. Copy its client ID and secret.
-2. Copy `.env.example` to `.env` (`Copy-Item .env.example .env` in PowerShell, or `cp .env.example .env` in a POSIX shell).
-3. Add the sandbox app credentials to `.env`:
+1. Create a PayPal developer account and a **sandbox REST app**.
+2. Add its credentials to `.env`:
 
    ```dotenv
    PAYPAL_CLIENT_ID=your-sandbox-client-id
@@ -191,59 +175,259 @@ Set `APP_ORIGIN` to the exact storefront origin used by customers and register c
    PAYPAL_CURRENCY=USD
    ```
 
-4. Restart `npm run api`. Use a PayPal sandbox personal test account to complete checkout.
+3. Restart `npm run api`, then pay with a PayPal sandbox personal test account.
 
-The PayPal JavaScript SDK collects payment details; the server creates the order from catalog prices and captures it only after approval. Secret credentials stay on the server. The current checkout charges the product subtotal in USD; it does not calculate shipping fees or tax. For production, set `PAYPAL_ENV=live` and use the **live** credentials from a PayPal Business account only after verifying that PayPal supports receiving merchant payments and payouts for the business's country and currency. The owner is in Nigeria; confirm eligibility and USD settlement/payout options directly with PayPal before switching to live mode. Do not use live credentials during development.
+How checkout works:
 
-For production, configure a PayPal webhook at the public HTTPS URL `https://your-domain/api/paypal/webhook` and set its ID as `PAYPAL_WEBHOOK_ID`. The server verifies webhook signatures and records completed, reversed, and refunded captures. Local Vite development proxies `/api` to the backend; the API listens on `http://127.0.0.1:3001`.
+- The PayPal JavaScript SDK collects payment details in the browser. The client secret never leaves the server.
+- The server builds each order from catalog prices, not prices sent by the client, and captures it only after the customer approves.
+- Checkout charges the item subtotal plus any [delivery fee and tax](#delivery-fees-and-tax) you configure.
+- Orders are stored in `data/orders.json` (git-ignored). This file holds customer contact and shipping details, so treat it as sensitive.
 
-Available API endpoints:
+**Going live:** set `PAYPAL_ENV=live` and use live credentials from a PayPal
+Business account. Before you switch, confirm with PayPal that the business's
+country (Nigeria) can receive merchant payments, USD settlement, and payouts.
+Register a webhook at `https://your-domain/api/paypal/webhook` and set
+`PAYPAL_WEBHOOK_ID`. The server verifies webhook signatures and records
+completed, reversed, and refunded captures. Never use live credentials during
+development.
 
-- `GET /api/health` — backend health check.
-- `POST /api/auth/signup` — creates an account with a salted password hash.
-- `POST /api/auth/login` — checks credentials and sets a server-managed session cookie.
-- `GET /api/auth/google/start` and `GET /api/auth/google/callback` — Google OpenID Connect sign-in.
-- `GET /api/auth/github/start` and `GET /api/auth/github/callback` — GitHub OAuth sign-in.
-- `POST /api/auth/password-reset/request` — sends a single-use reset link when the email belongs to an account.
-- `POST /api/auth/password-reset/complete` — changes the password using a valid reset token and revokes existing sessions.
-- `GET /api/auth/me` — returns the profile for the current session.
-- `POST /api/auth/logout` — invalidates the current session and clears its cookie.
-- `GET /api/products` — catalog, optionally filtered with `category` or `search` query parameters.
-- `POST /api/chat/completions` — sends a menu assistant conversation to the configured OpenAI-compatible chat server.
-- `GET /api/paypal/config` — public checkout configuration (never returns the secret).
-- `POST /api/paypal/orders` — validates cart items and creates a PayPal order using server-side prices.
-- `POST /api/paypal/orders/:id/capture` — captures an approved PayPal order and confirms the captured amount.
-- `POST /api/paypal/webhook` — verifies PayPal webhook signatures and syncs payment events.
+## Pay on delivery and order emails
 
-Orders are stored in `data/orders.json`, which is git-ignored and contains customer contact/shipping details and payment references. This file-based store is suitable for local testing only; before accepting live payments, replace it with a durable, access-controlled database and configure backups and retention. Keep `.env` and live credentials private.
+The website checkout places real orders. Customers enter their name, phone, email, delivery address and optional notes for the rider, then pay the rider in cash or by bank transfer when the food arrives. The tracking screen opens as soon as the order is placed.
 
-Vite serves the app locally and refreshes the browser when files change. To create a production build:
+- The order goes straight into the kitchen dashboard (with a chime) and is marked **Pay on delivery**. When you mark it delivered, it counts as paid.
+- One connection can place at most 5 orders in 15 minutes, to slow down spam.
+- The checkout remembers the customer's details on their device for next time.
+- Set `PAY_ON_DELIVERY=false` to switch it off; the checkout then goes back to a demo that takes no orders.
 
-```sh
-npm run build
+**Emails** go out through the same SMTP settings as password reset, so nothing new is needed if those already work:
+
+| Email | Sent to | When |
+| --- | --- | --- |
+| New order: customer, phone, address, notes, items, totals, and a dashboard link | `ORDER_NOTIFICATION_EMAIL`, or `ADMIN_EMAILS` if that's unset | Every new order (pay on delivery or PayPal) |
+| Order confirmation with arrival time and a live tracking link | The customer | When the order is placed |
+| "Your rider is on the way" | The customer | When you click *Send out for delivery* |
+| "Your order was cancelled" | The customer | When you cancel an order |
+
+Emails are sent in the background, so a slow mail server never delays the customer; failures are logged by the API. Without SMTP, orders still work, just without emails. The tracking link in the confirmation email opens the tracking screen on any device.
+
+## Delivery fees and tax
+
+The server adds delivery and tax to every order, so the browser or app can't change them.
+
+```dotenv
+DELIVERY_FEE=2.99            # flat fee per order
+FREE_DELIVERY_THRESHOLD=35   # free delivery when the subtotal is at least this; 0 turns it off
+TAX_RATE=7.5                 # percent of item prices; use your local sales tax or VAT rate
 ```
 
-The build output is written to `dist/`.
+- Tax is calculated per item and rounded to the cent for each unit, so PayPal's item breakdown always adds up to the tax total.
+- No tax is charged on the delivery fee.
+- The PayPal order lists the items, delivery (as `shipping`), and tax separately.
+- The storefront's cart and checkout, and the mobile cart, get their totals from `POST /api/checkout/quote`.
+- All three settings default to `0`, so nothing is added until you set them. Restart the API after changing them.
 
-## Images
+## Kitchen dashboard
 
-Menu photography is stored locally in `public/assets/food/`. The sample menu uses 14 dishes with distinct photos; replace the demo menu, descriptions, and images with the restaurant's actual offerings before accepting customer orders. The older `public/assets/products/` clothing photos are not used by the food menu.
-The Food 4 U brand image at `public/food-4-u-favicon.jpg` is used as the browser favicon.
+The dashboard at **`/admin`** (`/admin.html` while running `npm run dev`) is for the restaurant team:
 
-![Cheeseburger from the Food 4 U menu](public/assets/food/burger-classic.jpg)
+- **Orders:** paid orders appear as cards with the customer's name, email, delivery address, items, and totals. One button moves each order to its next step: *Start preparing* → *Send out for delivery* → *Mark delivered*. Orders can also be cancelled, which asks for confirmation first. New orders appear live with a notification. Filters show active orders, all paid orders, orders awaiting payment, or everything.
+- **Menu:** change any dish's price, or take it off the menu. Hidden dishes disappear from the storefront and the app, and orders that include them are refused. Changes apply to new orders straight away. They're saved in `data/accounts.sqlite`; the default menu in `server/catalog.js` is left unchanged.
 
-![Pizza from the Food 4 U menu](public/assets/food/pizza-margherita.jpg)
+To give someone access:
 
-![Ramen from the Food 4 U menu](public/assets/food/noodles-ramen.jpg)
+1. Have them create an account on the storefront (or create it yourself).
+2. Add the account's email to `ADMIN_EMAILS` (comma-separated for several people) and restart the API.
+3. They sign in on the storefront. The account dialog then shows a link to the dashboard.
 
-## Tests
+> **Create the admin account before adding its email to `ADMIN_EMAILS`.** Email addresses aren't verified at sign-up, so if an email is listed before anyone has registered it, whoever registers it first becomes an admin.
+
+Delivered and cancelled orders are final and can't be changed. Cancelling an order doesn't refund it. Issue the refund in PayPal; the webhook then records it.
+
+## Live order tracking
+
+When the kitchen updates an order, customers see the change right away:
+
+- **Website:** signed-in customers see each order's progress in their account dialog. While an order is in progress, the page keeps a live connection to `GET /api/account/orders/events` (Server-Sent Events). Each status change updates the order history and shows a notification, even when the dialog is closed.
+- **Mobile app:** after a successful payment, a tracking card appears at the top of the menu. It checks `GET /api/orders/:id` every 15 seconds until the order is delivered or cancelled, and works for guests as well as signed-in customers. React Native has no built-in `EventSource`, so the app checks periodically instead of keeping a live connection.
+
+Guests follow their order with a random tracking token that the server returns when the order is created. The server stores only a hash of it. Requests without a valid token or the owner's session get a `404`, so order IDs can't be probed.
+
+On the website, the tracking screen shows an illustration for each step (receipt, chef at the stove, rider on a scooter, bag at the door), the estimated arrival time, a timeline with the time of each step, and the order details. A floating **Track your order** button stays on the page until the order is delivered, and customers get a pop-up when the status changes. Signed-in customers can reopen any order from their account with **Track live**.
+
+Live connections are held in the API process. Like OAuth state, they need a single API instance, or a shared pub/sub service if you run several.
+
+## Testing on other devices
+
+The dev server listens on all network interfaces. To open the storefront on a
+phone on the same Wi-Fi, find this computer's IPv4 address with `ipconfig` and
+browse to `http://<computer-ip>:5173`. Allow Node.js through Windows Firewall on
+private networks if prompted. Guest Wi-Fi networks and routers with client
+isolation can block this.
+
+Google sign-in will not work this way. Callback URLs are built from
+`APP_ORIGIN`, and `localhost` always points at the device running the browser.
+To use Google sign-in from several devices, serve the app from one public HTTPS
+origin, such as a stable tunnel (the Vite config allows `*.trycloudflare.com`)
+or an account-enabled deployment. Set `APP_ORIGIN` to that origin and register
+the matching callback with Google. If a temporary tunnel URL changes, update it
+in both places.
+
+## Deploy a public preview
+
+`render.yaml` is a Render Blueprint that builds the storefront and serves it
+and the API from one free web service. To deploy, connect the repository to
+Render and create a Blueprint instance.
+
+The preview sets `APP_MODE=preview`, which **turns off customer accounts and
+PayPal checkout**. Free Render instances sleep when idle and can lose stored
+files, so they can't hold accounts or orders safely. Never add live payment
+credentials to the preview. Before you enable accounts or payments in a real
+deployment, move to an always-on plan with durable storage and set
+`APP_ORIGIN`. For multi-instance hosting, also move rate limiting and OAuth
+state to shared storage.
+
+## Mobile app (Android and iOS)
+
+The Expo app in `mobile/` uses the storefront API. It supports menu browsing,
+search, category filters, saved dishes, sign-in, order history, a locally saved
+order, and PayPal checkout when the API has it turned on.
+
+```sh
+cd mobile
+npm install
+cp .env.example .env     # PowerShell: Copy-Item .env.example .env
+npm start                # then open in Expo Go, or press a / i for emulators
+```
+
+Point `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_ASSET_URL` in `mobile/.env` at
+addresses the device can reach. Keep both `npm run api` and `npm run dev`
+running.
+
+| Target           | API URL                    | Asset URL                  |
+| ---------------- | -------------------------- | -------------------------- |
+| Android emulator | `http://10.0.2.2:3001`     | `http://10.0.2.2:5173`     |
+| iOS simulator    | `http://127.0.0.1:3001`    | `http://127.0.0.1:5173`    |
+| Physical phone   | `http://<lan-ip>:3001`     | `http://<lan-ip>:5173`     |
+
+For a physical phone, also bind the API to all interfaces
+(`HOST=0.0.0.0 npm run api`, or `$env:HOST='0.0.0.0'; npm run api` in
+PowerShell) and allow its port through Windows Firewall on a private network.
+Deployed builds must use HTTPS endpoints.
+
+**Browser preview:** point both URLs at the public HTTPS preview service, then
+run `npx expo start --web` from `mobile/` with `APP_VARIANT=demo` and
+`EXPO_PUBLIC_DEMO_MODE=true`. The preview API accepts requests from Expo's
+default localhost web origins and offers demo features only.
+
+### Free Android demo APK
+
+The `uptodown-demo` EAS profile builds an installable Android APK for menu
+browsing only. It hides account features and disables checkout. Set
+`EXPO_PUBLIC_API_URL` to a public HTTPS preview API in the Expo project's
+**preview** environment, then run this from `mobile/`:
+
+```sh
+npx eas-cli@latest login
+npx eas-cli@latest build --profile uptodown-demo --platform android
+```
+
+Test the APK on a device before you upload it through the Uptodown Developers
+Console. Check Uptodown's current package, signing, and listing requirements
+there. Don't present this demo as a live ordering service.
+
+### Store release
+
+Production builds fail on purpose until the release settings are configured.
+First deploy a public HTTPS API and publish a privacy policy. Then set these
+variables in the Expo project's **production** environment. Never commit store
+credentials.
+
+- `EXPO_PUBLIC_API_URL`: base URL of the deployed API
+- `PRIVACY_POLICY_URL`: public privacy policy URL
+- `ANDROID_PACKAGE`: final Android application ID, on a domain you control
+- `IOS_BUNDLE_IDENTIFIER`: final iOS bundle ID, on a domain you control
+
+You also need active Expo, Google Play Console, and Apple Developer accounts.
+EAS can build the iOS app remotely from Windows.
+
+```sh
+npx eas-cli@latest login
+npx eas-cli@latest build:configure
+npx eas-cli@latest build --profile production --platform all
+```
+
+Before you submit, test the signed builds on real devices and check production
+API access, reset email delivery, PayPal settings, and order capture. Then
+complete each store's listing, screenshots, support contact, privacy
+disclosures, age rating, and tax and business details.
+
+```sh
+npx eas-cli@latest submit --platform android --profile production   # Play internal testing track
+npx eas-cli@latest submit --platform ios --profile production
+```
+
+## API reference
+
+During development, the API listens on `http://127.0.0.1:3001`, and Vite
+proxies `/api` to it.
+
+| Method & path                              | Description                                                           |
+| ------------------------------------------ | --------------------------------------------------------------------- |
+| `GET /api/health`                          | Health check                                                          |
+| `GET /api/config`                          | Which features are on (accounts, password reset, social providers)    |
+| `GET /api/products`                        | Menu catalog. Optional `category` and `search` query params           |
+| `POST /api/auth/signup`                    | Create an account                                                     |
+| `POST /api/auth/login`                     | Sign in and set the session cookie                                    |
+| `POST /api/auth/logout`                    | End the current session and clear the cookie                          |
+| `GET /api/auth/me`                         | Profile for the current session                                       |
+| `GET /api/auth/google/start`               | Start Google sign-in                                                  |
+| `GET /api/auth/google/callback`            | Google OpenID Connect callback                                        |
+| `POST /api/auth/password-reset/request`    | Email a single-use reset link if the account exists                   |
+| `POST /api/auth/password-reset/complete`   | Set a new password with a valid token and sign out existing sessions  |
+| `GET /api/account/data`                    | Signed-in user's saved cart and favorites                             |
+| `PUT /api/account/data`                    | Update the signed-in user's cart and favorites                        |
+| `GET /api/account/orders`                  | Signed-in user's order history, including fulfillment status          |
+| `GET /api/account/orders/events`           | Live stream (SSE) of the signed-in user's order updates               |
+| `GET /api/orders/:id`                      | One order's status, for its owner or with `?token=` (tracking token)  |
+| `GET /api/orders/:id/events`               | Live stream (SSE) of one order's status                               |
+| `POST /api/orders`                         | Place a pay-on-delivery order (name, email, phone, address, notes)    |
+| `POST /api/checkout/quote`                 | Price a cart: subtotal, delivery, tax, and total                      |
+| `GET /api/admin/orders`                    | Admin: orders. `view=active` (default), `paid`, `unpaid`, or `all`    |
+| `PATCH /api/admin/orders/:id`              | Admin: set `fulfillment` (`preparing`, `out_for_delivery`, …)         |
+| `GET /api/admin/events`                    | Admin: live stream (SSE) of new and updated orders                    |
+| `GET /api/admin/menu`                      | Admin: the full menu, including hidden dishes                         |
+| `PATCH /api/admin/menu/:id`                | Admin: set a dish's `price` and/or `available`                        |
+| `GET /api/paypal/config`                   | Public checkout config (never includes the secret)                    |
+| `POST /api/paypal/orders`                  | Validate the cart and create a PayPal order at server-side prices     |
+| `POST /api/paypal/orders/:id/capture`      | Capture an approved order and confirm the captured amount             |
+| `POST /api/paypal/webhook`                 | Verify PayPal webhook signatures and sync payment events              |
+
+In preview mode, `/api/auth/*`, `/api/account/*`, and `/api/admin/*` are turned off.
+
+`POST /api/paypal/orders` also returns `orderId` and a one-time `trackingToken` that the client keeps to follow the order.
+
+## Tests and CI
 
 ```sh
 npm test
 ```
 
-## Notes
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, and
+`npm run build` on Node 22 for every push and pull request.
 
-- Signed-in customers keep their cart and saved products in their account data (`data/accounts.sqlite`); guest carts remain browser-local.
-- Account passwords are never stored in browser storage; authentication uses an `HttpOnly` session cookie.
-- Sandbox payments are simulated by PayPal; live payments transfer real funds.
+## Images
+
+Menu photos are in `public/assets/food/`. The sample menu has 14 dishes, each
+with its own photo. Replace the menu, descriptions, and images with the
+restaurant's real offerings before taking customer orders. The clothing photos
+in `public/assets/products/` are left over from an earlier version and are not
+used. `public/food-4-u-favicon.jpg` is the browser favicon.
+
+## Data and security notes
+
+- `.env` and everything in `data/` are git-ignored. They hold secrets and customer data.
+- Passwords are never stored in the browser. Authentication uses an `HttpOnly` session cookie.
+- The file and SQLite stores are for development only. Production needs a durable, access-controlled database with backups and a retention policy.
+- PayPal sandbox payments are simulated. Live mode moves real money.

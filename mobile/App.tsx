@@ -28,8 +28,12 @@ import {
   getAccountData,
   getAccountOrders,
   getAuthenticatedUser,
+  getCheckoutQuote,
   getPayPalSettings,
   getProducts,
+  getTrackedOrder,
+  describeOrderStatus,
+  isOrderFinished,
   requestPasswordReset,
   saveAccountData,
   signIn,
@@ -37,7 +41,9 @@ import {
   type AccountData,
   type AccountOrder,
   type AccountUser,
+  type CheckoutQuote,
   type Product,
+  type TrackedOrder,
 } from './src/api';
 
 type CartLine = { productId: string; quantity: number };
@@ -57,6 +63,25 @@ const categories = [
 const cartStorageKey = 'food4u-mobile-cart-v1';
 const favoritesStorageKey = 'food4u-mobile-favorites-v1';
 const sessionStorageKey = 'food4u-mobile-session-v1';
+const trackedOrderStorageKey = 'food4u-mobile-tracked-order-v1';
+const trackingPollMilliseconds = 15000;
+const trackingSteps = ['received', 'preparing', 'out_for_delivery', 'delivered'] as const;
+
+function readTrackedOrder(value: string | null): TrackedOrder | null {
+  if (!value) return null;
+  const parsed: unknown = JSON.parse(value);
+  if (
+    typeof parsed === 'object'
+    && parsed !== null
+    && 'orderId' in parsed
+    && typeof parsed.orderId === 'string'
+    && 'trackingToken' in parsed
+    && typeof parsed.trackingToken === 'string'
+  ) {
+    return { orderId: parsed.orderId, trackingToken: parsed.trackingToken };
+  }
+  return null;
+}
 
 function readCart(value: string | null): CartLine[] {
   if (!value) return [];
@@ -130,7 +155,94 @@ export default function App() {
   const [payPalEnabled, setPayPalEnabled] = useState(false);
   const [payPalCurrency, setPayPalCurrency] = useState('USD');
   const [checkoutError, setCheckoutError] = useState('');
+  const [quote, setQuote] = useState<CheckoutQuote | null>(null);
+  const [quoteError, setQuoteError] = useState('');
+  const [trackedOrder, setTrackedOrder] = useState<TrackedOrder | null>(null);
+  const [trackedStatus, setTrackedStatus] = useState<AccountOrder | null>(null);
   const accountSyncQueue = useRef(Promise.resolve());
+
+  useEffect(() => {
+    if (IS_DEMO_BUILD) return;
+    AsyncStorage.getItem(trackedOrderStorageKey)
+      .then((value) => setTrackedOrder(readTrackedOrder(value)))
+      .catch((error: unknown) => console.error('Could not restore the tracked order:', error));
+  }, []);
+
+  // Poll the order's status until it is delivered, cancelled or refunded. React Native has no
+  // built-in EventSource, so the app polls the same tracking endpoint the website streams from.
+  useEffect(() => {
+    if (!trackedOrder || IS_DEMO_BUILD) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const order = await getTrackedOrder(trackedOrder, sessionToken);
+        if (!active) return;
+        setTrackedStatus(order);
+        if (isOrderFinished(order)) return;
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiRequestError && error.status === 404) {
+          setTrackedOrder(null);
+          setTrackedStatus(null);
+          void AsyncStorage.removeItem(trackedOrderStorageKey);
+          return;
+        }
+        console.error('Could not refresh the tracked order:', error);
+      }
+      timer = setTimeout(() => void poll(), trackingPollMilliseconds);
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [sessionToken, trackedOrder]);
+
+  useEffect(() => {
+    if (!cartOpen || IS_DEMO_BUILD || cart.length === 0) {
+      setQuote(null);
+      setQuoteError('');
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      getCheckoutQuote(cart.map((line) => ({ id: line.productId, size: 'M', quantity: line.quantity })))
+        .then((result) => {
+          if (!active) return;
+          setQuote(result);
+          setQuoteError('');
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          setQuote(null);
+          setQuoteError(error instanceof Error ? error.message : 'Could not price your order.');
+        });
+    }, 300);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [cart, cartOpen]);
+
+  useEffect(() => {
+    if (!accountOpen || !sessionToken) return;
+    let active = true;
+    getAccountOrders(sessionToken)
+      .then((orders) => { if (active) setAccountOrders(orders); })
+      .catch((error: unknown) => console.error('Could not refresh order history:', error));
+    return () => {
+      active = false;
+    };
+  }, [accountOpen, sessionToken]);
+
+  function dismissTrackedOrder() {
+    setTrackedOrder(null);
+    setTrackedStatus(null);
+    AsyncStorage.removeItem(trackedOrderStorageKey).catch((error: unknown) => {
+      console.error('Could not clear the tracked order:', error);
+    });
+  }
 
   useEffect(() => {
     let active = true;
@@ -409,14 +521,20 @@ export default function App() {
       if (capture.status !== 'completed') {
         throw new Error('PayPal has not confirmed the payment yet. Your order is still in your cart.');
       }
+      const tracked = { orderId: order.orderId, trackingToken: order.trackingToken };
+      setTrackedStatus(null);
+      setTrackedOrder(tracked);
+      AsyncStorage.setItem(trackedOrderStorageKey, JSON.stringify(tracked)).catch((error: unknown) => {
+        console.error('Could not save the tracked order:', error);
+      });
       setCart([]);
       setCheckoutReady(false);
       setCartOpen(false);
       Alert.alert(
         'Order confirmed',
         capture.shippingAddressReceived
-          ? 'Your payment and delivery address have been confirmed.'
-          : 'Your payment was confirmed.',
+          ? 'Your payment and delivery address have been confirmed. Follow your order at the top of the menu.'
+          : 'Your payment was confirmed. Follow your order at the top of the menu.',
       );
     } catch (error) {
       setCheckoutError(error instanceof Error ? error.message : 'Checkout failed. Please try again.');
@@ -424,6 +542,10 @@ export default function App() {
       setCheckoutBusy(false);
     }
   }
+
+  const trackingStepIndex = trackedStatus?.fulfillment
+    ? (trackingSteps as readonly string[]).indexOf(trackedStatus.fulfillment)
+    : -1;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -468,6 +590,44 @@ export default function App() {
                 : 'Made fresh to order · Delivery in 25–35 min'}
             </Text>
           </View>
+
+          {trackedOrder ? (
+            <View accessibilityLiveRegion="polite" style={styles.trackingCard}>
+              <View style={styles.trackingHeader}>
+                <Text style={styles.trackingEyebrow}>YOUR ORDER</Text>
+                {trackedStatus && isOrderFinished(trackedStatus) ? (
+                  <Pressable accessibilityRole="button" onPress={dismissTrackedOrder} hitSlop={8}>
+                    <Text style={styles.trackingDismiss}>Dismiss</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <Text style={styles.trackingTitle}>
+                {trackedStatus ? describeOrderStatus(trackedStatus) : 'Checking your order…'}
+              </Text>
+              {trackingStepIndex >= 0 ? (
+                <View
+                  accessibilityLabel={`Step ${trackingStepIndex + 1} of ${trackingSteps.length}`}
+                  style={styles.trackingProgress}
+                >
+                  {trackingSteps.map((step, index) => (
+                    <View
+                      key={step}
+                      style={[
+                        styles.trackingStep,
+                        index <= trackingStepIndex ? styles.trackingStepReached
+                          : null,
+                      ]}
+                    />
+                  ))}
+                </View>
+              ) : null}
+              <Text style={styles.trackingNote}>
+                {trackedStatus && !isOrderFinished(trackedStatus)
+                  ? 'Updates automatically while the app is open.'
+                  : trackedStatus ? `${trackedStatus.currency} ${trackedStatus.total.toFixed(2)}` : ' '}
+              </Text>
+            </View>
+          ) : null}
 
           <View style={styles.hero}>
             <Text style={styles.eyebrow}>MADE FRESH. DELIVERED FAST.</Text>
@@ -653,8 +813,29 @@ export default function App() {
             <View style={styles.cartSummary}>
               <View style={styles.totalRow}>
                 <Text style={styles.totalLabel}>Subtotal</Text>
-                <Text style={styles.totalPrice}>{formatPrice(cartTotal)}</Text>
+                <Text style={styles.totalPrice}>{formatPrice(quote?.subtotal ?? cartTotal)}</Text>
               </View>
+              {quote ? (
+                <>
+                  <View style={styles.feeRow}>
+                    <Text style={styles.feeLabel}>Delivery</Text>
+                    <Text style={styles.feeLabel}>{quote.deliveryFee === 0 ? 'Free' : formatPrice(quote.deliveryFee)}</Text>
+                  </View>
+                  {quote.taxRate > 0 ? (
+                    <View style={styles.feeRow}>
+                      <Text style={styles.feeLabel}>Tax ({quote.taxRate}%)</Text>
+                      <Text style={styles.feeLabel}>{formatPrice(quote.tax)}</Text>
+                    </View>
+                  ) : null}
+                  <View style={[styles.totalRow, styles.grandTotalRow]}>
+                    <Text style={styles.totalLabel}>Total</Text>
+                    <Text style={styles.totalPrice}>{formatPrice(quote.total)}</Text>
+                  </View>
+                </>
+              ) : cartItems.length > 0 && !quoteError ? (
+                <Text style={styles.checkoutNote}>Calculating delivery and tax…</Text>
+              ) : null}
+              {quoteError ? <Text style={styles.errorMessage}>{quoteError}</Text> : null}
               {cartItems.length > 0 && !checkoutReady ? (
                 <Pressable
                   accessibilityRole="button"
@@ -748,7 +929,7 @@ export default function App() {
                   <View key={order.id} style={styles.orderHistoryRow}>
                     <View>
                       <Text style={styles.cartItemName}>{new Date(order.createdAt).toLocaleDateString()}</Text>
-                      <Text style={styles.checkoutNote}>{order.status}</Text>
+                      <Text style={styles.checkoutNote}>{describeOrderStatus(order)}</Text>
                     </View>
                     <Text style={styles.totalPrice}>{order.currency} {order.total.toFixed(2)}</Text>
                   </View>
@@ -1064,6 +1245,25 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.line,
   },
   totalRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  grandTotalRow: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.line },
+  feeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  feeLabel: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  trackingCard: {
+    marginTop: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.orange,
+    borderRadius: 16,
+    backgroundColor: colors.orangeLight,
+  },
+  trackingHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  trackingEyebrow: { color: colors.orange, fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
+  trackingDismiss: { color: colors.orange, fontSize: 11, fontWeight: '700' },
+  trackingTitle: { marginTop: 6, color: colors.ink, fontSize: 18, fontWeight: '800' },
+  trackingProgress: { flexDirection: 'row', gap: 5, marginTop: 10 },
+  trackingStep: { flex: 1, height: 5, borderRadius: 999, backgroundColor: '#f6d7c2' },
+  trackingStepReached: { backgroundColor: colors.orange },
+  trackingNote: { marginTop: 8, color: colors.muted, fontSize: 11 },
   totalLabel: { color: colors.ink, fontSize: 14, fontWeight: '700' },
   totalPrice: { color: colors.ink, fontSize: 15, fontWeight: '800' },
   checkoutNote: { marginTop: 10, color: colors.muted, fontSize: 11, lineHeight: 16 },

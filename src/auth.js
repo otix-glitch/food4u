@@ -50,6 +50,8 @@ function updateCurrentUser(user) {
 	renderAuth();
 	if (user) void loadAccountOrders(user);
 	else {
+		accountOrders = [];
+		closeOrderStream();
 		document.querySelector('#account-orders').replaceChildren();
 		document.querySelector('#account-orders-message').textContent = 'Sign in to see your orders.';
 	}
@@ -60,11 +62,150 @@ function showMessage(element, text, isError = false) {
 	element.dataset.error = String(isError);
 }
 
+const progressSteps = ['received', 'preparing', 'out_for_delivery', 'delivered'];
+const progressLabels = ['Received', 'Preparing', 'On the way', 'Delivered'];
+const finalFulfillment = new Set(['delivered', 'cancelled']);
+let accountOrders = [];
+let orderEvents = null;
+
+function describeOrder(order) {
+	if (order.status === 'created') return ['Awaiting payment', ''];
+	if (order.status === 'refunded') return ['Refunded', 'stopped'];
+	if (order.status === 'reversed') return ['Payment reversed', 'stopped'];
+	const labels = {
+		received: ['Order received · the kitchen has it', ''],
+		preparing: ['Being prepared now', ''],
+		out_for_delivery: ['On its way to you', ''],
+		delivered: ['Delivered · enjoy!', 'done'],
+		cancelled: ['Cancelled', 'stopped']
+	};
+	return labels[order.fulfillment] ?? ['Paid', ''];
+}
+
+function isActiveOrder(order) {
+	return Boolean(order.fulfillment) && !finalFulfillment.has(order.fulfillment)
+		&& !['refunded', 'reversed'].includes(order.status);
+}
+
+function renderAccountOrders() {
+	const orderList = document.querySelector('#account-orders');
+	const message = document.querySelector('#account-orders-message');
+	message.dataset.error = 'false';
+	if (accountOrders.length === 0) {
+		orderList.replaceChildren();
+		message.textContent = 'You have not placed any orders yet.';
+		return;
+	}
+	message.textContent = '';
+	orderList.replaceChildren(...accountOrders.map((order) => {
+		const item = document.createElement('li');
+		item.className = 'account-order';
+		const top = document.createElement('div');
+		top.className = 'account-order-top';
+		const date = new Date(order.createdAt);
+		const dateText = document.createElement('span');
+		dateText.textContent = Number.isNaN(date.valueOf()) ? 'Date unavailable' : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+		const amount = document.createElement('span');
+		amount.textContent = `${order.currency} ${Number(order.total).toFixed(2)}`;
+		top.append(dateText, amount);
+		const details = document.createElement('p');
+		details.className = 'account-order-items';
+		details.textContent = Array.isArray(order.items)
+			? order.items.map((entry) => `${entry.name} × ${entry.quantity}`).join(', ')
+			: 'Order details unavailable.';
+		const [label, tone] = describeOrder(order);
+		const status = document.createElement('p');
+		status.className = 'order-status-label';
+		status.dataset.tone = tone;
+		status.textContent = label;
+		if (isActiveOrder(order) && orderEvents) {
+			const live = document.createElement('span');
+			live.className = 'live-badge';
+			live.textContent = ' Live';
+			status.append(' ', live);
+		}
+		item.append(top, details, status);
+		const reached = progressSteps.indexOf(order.fulfillment);
+		if (reached >= 0) {
+			const progress = document.createElement('ol');
+			progress.className = 'order-progress';
+			progress.setAttribute('aria-label', `Progress: step ${reached + 1} of ${progressSteps.length}, ${progressLabels[reached]}`);
+			for (let index = 0; index < progressSteps.length; index += 1) {
+				const step = document.createElement('li');
+				step.dataset.reached = String(index <= reached);
+				progress.append(step);
+			}
+			const stepLabels = document.createElement('div');
+			stepLabels.className = 'order-progress-labels';
+			stepLabels.setAttribute('aria-hidden', 'true');
+			for (const text of progressLabels) {
+				const span = document.createElement('span');
+				span.textContent = text;
+				stepLabels.append(span);
+			}
+			item.append(progress, stepLabels);
+		}
+		if (order.fulfillment) {
+			const track = document.createElement('button');
+			track.type = 'button';
+			track.className = 'account-order-track';
+			track.textContent = isActiveOrder(order) ? 'Track live →' : 'View details →';
+			track.addEventListener('click', () => {
+				authDialog.close();
+				window.dispatchEvent(new CustomEvent('food4u:track-order', { detail: { orderId: order.id } }));
+			});
+			item.append(track);
+		}
+		return item;
+	}));
+}
+
+function closeOrderStream() {
+	orderEvents?.close();
+	orderEvents = null;
+}
+
+// Keeps one live connection open while the customer has an order in progress.
+function syncOrderStream() {
+	const needsStream = Boolean(currentUser) && accountOrders.some(isActiveOrder);
+	if (!needsStream) {
+		closeOrderStream();
+		return;
+	}
+	if (orderEvents) return;
+	const events = new EventSource('/api/account/orders/events');
+	orderEvents = events;
+	events.addEventListener('order', (event) => {
+		let order;
+		try { order = JSON.parse(event.data); } catch { return; }
+		const index = accountOrders.findIndex((entry) => entry.id === order.id);
+		const previous = index >= 0 ? accountOrders[index] : null;
+		if (index >= 0) accountOrders[index] = order;
+		else accountOrders.unshift(order);
+		if (previous && previous.fulfillment !== order.fulfillment) {
+			const [label, tone] = describeOrder(order);
+			window.dispatchEvent(new CustomEvent('food4u:toast', {
+				detail: { message: `Your order: ${label}`, tone: tone === 'stopped' ? 'warning' : 'success' }
+			}));
+		}
+		renderAccountOrders();
+		syncOrderStream();
+	});
+	events.addEventListener('error', () => {
+		if (events.readyState === EventSource.CLOSED && orderEvents === events) {
+			orderEvents = null;
+			renderAccountOrders();
+		}
+	});
+}
+
 async function loadAccountOrders(user) {
 	const orderList = document.querySelector('#account-orders');
 	const message = document.querySelector('#account-orders-message');
-	orderList.replaceChildren();
-	message.textContent = 'Loading your orders…';
+	if (accountOrders.length === 0) {
+		orderList.replaceChildren();
+		message.textContent = 'Loading your orders…';
+	}
 	try {
 		const response = await fetch('/api/account/orders');
 		let result;
@@ -75,25 +216,9 @@ async function loadAccountOrders(user) {
 		}
 		if (!response.ok) throw new Error(result.error || 'Could not load your order history.');
 		if (currentUser?.id !== user.id) return;
-		if (!Array.isArray(result.orders) || result.orders.length === 0) {
-			message.textContent = 'You have not placed any orders yet.';
-			return;
-		}
-		message.textContent = '';
-		for (const order of result.orders) {
-			const item = document.createElement('li');
-			const summary = document.createElement('p');
-			const date = new Date(order.createdAt);
-			const dateText = Number.isNaN(date.valueOf()) ? 'Date unavailable' : date.toLocaleDateString();
-			const amount = Number(order.total);
-			summary.textContent = `${dateText} · ${order.status} · ${order.currency} ${amount.toFixed(2)}`;
-			const details = document.createElement('p');
-			details.textContent = Array.isArray(order.items)
-				? order.items.map((entry) => `${entry.name} × ${entry.quantity}`).join(', ')
-				: 'Order details unavailable.';
-			item.append(summary, details);
-			orderList.append(item);
-		}
+		accountOrders = Array.isArray(result.orders) ? result.orders : [];
+		syncOrderStream();
+		renderAccountOrders();
 	} catch (error) {
 		if (currentUser?.id !== user.id) return;
 		console.error('Could not load order history:', error);
@@ -101,6 +226,10 @@ async function loadAccountOrders(user) {
 		message.dataset.error = 'true';
 	}
 }
+
+window.addEventListener('food4u:order-placed', () => {
+	if (currentUser) void loadAccountOrders(currentUser);
+});
 
 window.addEventListener('food4u:account-data-status', (event) => {
 	const message = document.querySelector('#account-data-message');
@@ -160,6 +289,7 @@ function renderAuth() {
 	socialLoginSeparator.hidden = !showSocialLogin;
 	authModeActions.hidden = isSignedIn || !isAccountMode;
 	authSignedIn.hidden = !isSignedIn;
+	document.querySelector('#admin-link').hidden = !(isSignedIn && currentUser.isAdmin === true);
 	if (isSignedIn) authEmail.textContent = currentUser.email;
 	authTitle.textContent = isSignedIn ? 'Your account'
 		: mode === 'sign_up' ? 'Create account'
@@ -276,8 +406,7 @@ async function loadCurrentUser() {
 	if (returnProvider) {
 		mode = 'sign_in';
 		renderAuth();
-		const providerName = returnProvider === 'github' ? 'GitHub' : 'Google';
-		showMessage(authMessage, `You are signed in with ${providerName}.`);
+		showMessage(authMessage, 'You are signed in with Google.');
 		authDialog.showModal();
 	} else if (returnError) {
 		mode = 'sign_in';

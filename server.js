@@ -26,6 +26,14 @@ const previewWebApiPaths = new Set(['/api/products', '/api/paypal/config']);
 const sessionLifetimeSeconds = 60 * 60 * 24 * 7;
 const passwordResetLifetimeMilliseconds = 15 * 60 * 1000;
 const minimumPasswordLength = 12;
+const menuCategories = ['burgers', 'pizza', 'bowls', 'salads', 'sides', 'desserts', 'drinks', 'specials'];
+const fulfillmentStatuses = ['received', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'];
+const finalFulfillmentStatuses = new Set(['delivered', 'cancelled']);
+const paidOrderStatuses = new Set(['completed', 'partially_refunded']);
+const maxEventStreams = 1000;
+const eventStreamLifetimeMilliseconds = 15 * 60 * 1000;
+const eventStreamHeartbeatMilliseconds = 25 * 1000;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const scrypt = promisify(scryptCallback);
 
 class ApiError extends Error {
@@ -149,60 +157,77 @@ function isNativeClient(request) {
 	return request.headers[nativeClientHeader] === nativeClientName;
 }
 
-function validateChatMessages(value) {
-	if (!Array.isArray(value) || value.length < 1 || value.length > 8) {
-		throw new ApiError(400, 'Send between 1 and 8 chat messages.');
-	}
-	let totalCharacters = 0;
-	const messages = value.map((message) => {
-		if (!message || typeof message !== 'object' || Array.isArray(message)
-			|| !['user', 'assistant'].includes(message.role)
-			|| typeof message.content !== 'string') {
-			throw new ApiError(400, 'Each chat message must have a user or assistant role and text content.');
-		}
-		const content = message.content.trim();
-		if (!content || content.length > 1200) {
-			throw new ApiError(400, 'Each chat message must contain between 1 and 1200 characters.');
-		}
-		totalCharacters += content.length;
-		return { role: message.role, content };
-	});
-	if (totalCharacters > 8000) throw new ApiError(400, 'The conversation is too long. Start a new chat.');
-	if (messages.at(-1).role !== 'user') throw new ApiError(400, 'The last chat message must be from the user.');
-	return messages;
+function toCents(amount) {
+	return Math.round(amount * 100);
 }
 
-function getMenuAssistantFallback(messages) {
-	const query = messages.at(-1)?.content.toLowerCase() ?? '';
-	let matches = [];
-
-	if (/vegetarian|vegan|plant|greens/.test(query)) {
-		matches = products.filter((product) => ['Green Goddess Bowl', 'Market Day Salad', 'Garden Margherita'].includes(product.name));
-	} else if (/spicy|hot|chilli|chili|heat/.test(query)) {
-		matches = products.filter((product) => ['Firecracker Wings', 'Hot Honey Chicken Pizza'].includes(product.name));
-	} else if (/burger|beef|cheese|cheddar/.test(query)) {
-		matches = products.filter((product) => ['The Classic Smash', 'Double Trouble Burger'].includes(product.name));
-	} else if (/pizza|margherita/.test(query)) {
-		matches = products.filter((product) => ['Garden Margherita', 'Hot Honey Chicken Pizza'].includes(product.name));
-	} else if (/sweet|dessert|cake|cheese/.test(query)) {
-		matches = products.filter((product) => ['Chocolate Fudge Cake', 'Berry Cheesecake'].includes(product.name));
-	} else if (/drink|soda|refresh/.test(query)) {
-		matches = products.filter((product) => product.name === 'Citrus Fizz');
-	} else if (/cheap|budget|under/.test(query)) {
-		matches = products.filter((product) => product.price <= 6);
-	} else if (/bowl|noodle|ramen/.test(query)) {
-		matches = products.filter((product) => ['Miso Ramen Bowl', 'Green Goddess Bowl'].includes(product.name));
-	} else {
-		matches = products.filter((product) => ['The Classic Smash', 'Miso Ramen Bowl', 'Citrus Fizz'].includes(product.name));
+function parseMoneySetting(name, value) {
+	if (value === undefined || String(value).trim() === '') return 0;
+	const amount = Number(value);
+	if (!Number.isFinite(amount) || amount < 0 || amount > 1000) {
+		throw new Error(`${name} must be a number between 0 and 1000.`);
 	}
-
-	const suggestions = matches
-		.slice(0, 3)
-		.map((product) => `${product.name} ($${product.price.toFixed(2)})`);
-	return `Here are a few menu picks: ${suggestions.join(', ')}. For allergies or dietary restrictions, please confirm with the shop before ordering.`;
+	return toCents(amount);
 }
 
-function validateOrder(payload) {
+function parseTaxRate(value) {
+	if (value === undefined || String(value).trim() === '') return 0;
+	const rate = Number(value);
+	if (!Number.isFinite(rate) || rate < 0 || rate > 50) {
+		throw new Error('TAX_RATE must be a percentage between 0 and 50.');
+	}
+	return rate;
+}
+
+// Prices every line from the current menu and adds delivery and tax. All arithmetic is in
+// cents. Tax is rounded per unit so the PayPal item breakdown adds up to exactly the tax total.
+function priceItems(rawItems, menu, pricing) {
+	if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 100) {
+		throw new ApiError(400, 'An order must contain between 1 and 100 items.');
+	}
+	const normalizedItems = new Map();
+	for (const item of rawItems) {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) {
+			throw new ApiError(400, 'Each order item must include a product, size, and quantity.');
+		}
+		const product = menu.find((entry) => entry.id === String(item.id));
+		if (!product) throw new ApiError(400, 'An order contains an unknown product.');
+		if (!product.available) throw new ApiError(409, `${product.name} is not available right now. Remove it to continue.`);
+		if (!validSizes.has(item.size)) throw new ApiError(400, 'An order contains an invalid size.');
+		if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > maxQuantity) {
+			throw new ApiError(400, `Item quantity must be between 1 and ${maxQuantity}.`);
+		}
+
+		const key = `${product.id}:${item.size}`;
+		const previous = normalizedItems.get(key);
+		const quantity = (previous?.quantity ?? 0) + item.quantity;
+		if (quantity > maxQuantity) throw new ApiError(400, `Combined item quantity cannot exceed ${maxQuantity}.`);
+		const unitCents = toCents(product.price);
+		normalizedItems.set(key, {
+			productId: product.id,
+			name: product.name,
+			size: item.size,
+			quantity,
+			unitPrice: unitCents / 100,
+			unitTax: Math.round(unitCents * pricing.taxRate / 100) / 100
+		});
+	}
+
+	const items = [...normalizedItems.values()];
+	const subtotalCents = items.reduce((sum, item) => sum + toCents(item.unitPrice) * item.quantity, 0);
+	const taxCents = items.reduce((sum, item) => sum + toCents(item.unitTax) * item.quantity, 0);
+	const freeDelivery = pricing.freeDeliveryThresholdCents > 0 && subtotalCents >= pricing.freeDeliveryThresholdCents;
+	const deliveryFeeCents = freeDelivery ? 0 : pricing.deliveryFeeCents;
+	return {
+		items,
+		subtotal: subtotalCents / 100,
+		deliveryFee: deliveryFeeCents / 100,
+		tax: taxCents / 100,
+		total: (subtotalCents + deliveryFeeCents + taxCents) / 100
+	};
+}
+
+function validateOrder(payload, menu, pricing) {
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new ApiError(400, 'Order details are required.');
 	}
@@ -217,41 +242,121 @@ function validateOrder(payload) {
 	if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
 		throw new ApiError(400, 'A valid email address is required.');
 	}
-	if (!Array.isArray(payload.items) || payload.items.length === 0 || payload.items.length > 100) {
-		throw new ApiError(400, 'An order must contain between 1 and 100 items.');
-	}
-
-	const normalizedItems = new Map();
-	for (const item of payload.items) {
-		if (!item || typeof item !== 'object' || Array.isArray(item)) {
-			throw new ApiError(400, 'Each order item must include a product, size, and quantity.');
-		}
-		const product = products.find((entry) => entry.id === String(item.id));
-		if (!product) throw new ApiError(400, 'An order contains an unknown product.');
-		if (!validSizes.has(item.size)) throw new ApiError(400, 'An order contains an invalid size.');
-		if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > maxQuantity) {
-			throw new ApiError(400, `Item quantity must be between 1 and ${maxQuantity}.`);
-		}
-
-		const key = `${product.id}:${item.size}`;
-		const previous = normalizedItems.get(key);
-		const quantity = (previous?.quantity ?? 0) + item.quantity;
-		if (quantity > maxQuantity) throw new ApiError(400, `Combined item quantity cannot exceed ${maxQuantity}.`);
-		normalizedItems.set(key, {
-			productId: product.id,
-			name: product.name,
-			size: item.size,
-			quantity,
-			unitPrice: product.price
-		});
-	}
-
-	const items = [...normalizedItems.values()];
-	const total = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 	return {
 		customer: { name, email },
-		items,
-		total
+		...priceItems(payload.items, menu, pricing)
+	};
+}
+
+function hashToken(token) {
+	return createHash('sha256').update(token).digest('hex');
+}
+
+function hexDigestsMatch(left, right) {
+	if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false;
+	return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
+}
+
+// Marks an order as paid and starts its fulfillment timeline. Returns true when it changed.
+function markOrderPaid(order, captureId) {
+	let changed = false;
+	if (order.status !== 'completed') {
+		order.status = 'completed';
+		order.completedAt ||= new Date().toISOString();
+		changed = true;
+	}
+	if (captureId && order.paypalCaptureId !== captureId) {
+		order.paypalCaptureId = captureId;
+		changed = true;
+	}
+	if (!order.fulfillment) {
+		order.fulfillment = 'received';
+		order.fulfillmentHistory = [{ status: 'received', at: new Date().toISOString() }];
+		changed = true;
+	}
+	return changed;
+}
+
+const paymentMethodLabels = { paypal: 'PayPal', cash: 'Pay on delivery' };
+const singleLine = (value, maxLength) => typeof value === 'string'
+	? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLength + 1)
+	: '';
+
+function validateDeliveryDetails(customer) {
+	const phone = singleLine(customer.phone, 20);
+	const address = singleLine(customer.address, 300);
+	const notes = singleLine(customer.notes, 300);
+	if (!/^\+?[\d\s()-]{7,20}$/.test(phone) || phone.replace(/\D/g, '').length < 7) {
+		throw new ApiError(400, 'Enter a phone number the rider can call (at least 7 digits).');
+	}
+	if (address.length < 5 || address.length > 300) {
+		throw new ApiError(400, 'Enter a delivery address of 5 to 300 characters.');
+	}
+	if (notes.length > 300) throw new ApiError(400, 'Delivery notes must be at most 300 characters.');
+	return { phone, address, ...(notes ? { notes } : {}) };
+}
+
+const shortOrderId = (id) => id.slice(0, 6).toUpperCase();
+
+function formatMoney(amount, currency) {
+	return `${currency} ${Number(amount).toFixed(2)}`;
+}
+
+function orderSummaryLines(order) {
+	return [
+		...order.items.map((item) => `  ${item.quantity} × ${item.name} — ${formatMoney(item.unitPrice * item.quantity, order.currency)}`),
+		'',
+		`  Subtotal: ${formatMoney(order.subtotal ?? order.total, order.currency)}`,
+		...(order.deliveryFee ? [`  Delivery: ${formatMoney(order.deliveryFee, order.currency)}`] : []),
+		...(order.tax ? [`  Tax: ${formatMoney(order.tax, order.currency)}`] : []),
+		`  Total: ${formatMoney(order.total, order.currency)}`,
+		`  Payment: ${paymentMethodLabels[order.paymentMethod ?? 'paypal']}`
+	];
+}
+
+function estimatedDeliveryAt(order, etaMinutes) {
+	if (!order.fulfillment || finalFulfillmentStatuses.has(order.fulfillment)) return null;
+	const receivedAt = order.fulfillmentHistory?.[0]?.at ?? order.completedAt ?? order.createdAt;
+	const time = new Date(receivedAt).valueOf();
+	return Number.isFinite(time) ? new Date(time + etaMinutes * 60 * 1000).toISOString() : null;
+}
+
+function customerOrderView(order) {
+	return {
+		id: order.id,
+		createdAt: order.createdAt,
+		completedAt: order.completedAt ?? null,
+		status: order.status,
+		paymentMethod: order.paymentMethod ?? 'paypal',
+		fulfillment: order.fulfillment ?? null,
+		fulfillmentHistory: Array.isArray(order.fulfillmentHistory) ? order.fulfillmentHistory : [],
+		currency: order.currency,
+		subtotal: order.subtotal ?? order.total,
+		deliveryFee: order.deliveryFee ?? 0,
+		tax: order.tax ?? 0,
+		total: order.total,
+		items: order.items.map((item) => ({
+			productId: item.productId,
+			name: item.name,
+			size: item.size,
+			quantity: item.quantity,
+			unitPrice: item.unitPrice
+		}))
+	};
+}
+
+function adminOrderView(order) {
+	return {
+		...customerOrderView(order),
+		customer: {
+			name: order.customer?.name ?? '',
+			email: order.customer?.email ?? '',
+			address: order.customer?.address ?? '',
+			phone: order.customer?.phone ?? '',
+			notes: order.customer?.notes ?? ''
+		},
+		paypalCaptureId: order.paypalCaptureId || null,
+		refunds: Array.isArray(order.refunds) ? order.refunds : []
 	};
 }
 
@@ -308,7 +413,12 @@ function getCookie(request, name) {
 	return '';
 }
 
-export function createServer({ ordersFile = defaultOrdersFile, authFile = defaultAuthFile, databaseFile = defaultDatabaseFile, staticDirectory = defaultStaticDirectory, env = process.env, fetchImpl = globalThis.fetch, deliverPasswordResetEmail, oauthClient = oidc } = {}) {
+export function createServer({ ordersFile = defaultOrdersFile, authFile = defaultAuthFile, databaseFile = defaultDatabaseFile, staticDirectory = defaultStaticDirectory, env = process.env, fetchImpl = globalThis.fetch, deliverPasswordResetEmail, deliverEmail, oauthClient = oidc } = {}) {
+	const pricing = {
+		deliveryFeeCents: parseMoneySetting('DELIVERY_FEE', env.DELIVERY_FEE),
+		freeDeliveryThresholdCents: parseMoneySetting('FREE_DELIVERY_THRESHOLD', env.FREE_DELIVERY_THRESHOLD),
+		taxRate: parseTaxRate(env.TAX_RATE)
+	};
 	mkdirSync(dirname(databaseFile), { recursive: true });
 	const databaseFileDescriptor = openSync(databaseFile, 'a', 0o600);
 	closeSync(databaseFileDescriptor);
@@ -323,7 +433,40 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			updated_at TEXT
 		)
 	`);
+	accountDatabase.exec(`
+		CREATE TABLE IF NOT EXISTS menu_overrides (
+			product_id TEXT PRIMARY KEY,
+			price_cents INTEGER,
+			available INTEGER NOT NULL DEFAULT 1,
+			updated_at TEXT
+		)
+	`);
 	chmodSync(databaseFile, 0o600);
+	const listMenuOverridesStatement = accountDatabase.prepare(
+		'SELECT product_id, price_cents, available FROM menu_overrides'
+	);
+	const saveMenuOverrideStatement = accountDatabase.prepare(`
+		INSERT INTO menu_overrides (product_id, price_cents, available, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(product_id) DO UPDATE SET
+			price_cents = excluded.price_cents,
+			available = excluded.available,
+			updated_at = excluded.updated_at
+	`);
+	// The catalog file is the base menu; admins can override each dish's price and availability.
+	const getMenu = () => {
+		const overrides = new Map(listMenuOverridesStatement.all().map((row) => [row.product_id, row]));
+		return products.map((product) => {
+			const override = overrides.get(product.id);
+			return {
+				...product,
+				price: Number.isSafeInteger(override?.price_cents) ? override.price_cents / 100 : product.price,
+				basePrice: product.price,
+				available: override ? override.available === 1 : true
+			};
+		});
+	};
+	const publicProduct = ({ basePrice, available, ...product }) => product;
 	const getAccountDataStatement = accountDatabase.prepare(
 		'SELECT cart_json, favorites_json, updated_at FROM account_data WHERE user_id = ?'
 	);
@@ -353,9 +496,6 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	const paypalEnvironment = env.PAYPAL_ENV?.trim() || 'sandbox';
 	const paypalCurrency = env.PAYPAL_CURRENCY?.trim().toUpperCase() || 'USD';
 	const paypalWebhookId = env.PAYPAL_WEBHOOK_ID?.trim() ?? '';
-	const chatApiBaseUrl = env.LLM_API_BASE_URL?.trim() || 'http://127.0.0.1:31415/v1';
-	const chatApiKey = env.LLM_API_KEY?.trim() ?? '';
-	const chatModel = env.LLM_MODEL?.trim() || 'auto';
 	if (!['sandbox', 'live'].includes(paypalEnvironment)) {
 		throw new Error('PAYPAL_ENV must be either sandbox or live.');
 	}
@@ -366,6 +506,135 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		? 'https://api-m.paypal.com'
 		: 'https://api-m.sandbox.paypal.com';
 	const paypalEnabled = env.APP_MODE !== 'preview' && Boolean(paypalClientId && paypalClientSecret);
+	const publicPricing = {
+		currency: paypalCurrency,
+		deliveryFee: pricing.deliveryFeeCents / 100,
+		freeDeliveryThreshold: pricing.freeDeliveryThresholdCents / 100,
+		taxRate: pricing.taxRate
+	};
+	const adminEmails = new Set((env.ADMIN_EMAILS ?? '')
+		.split(',')
+		.map((email) => email.trim().toLowerCase())
+		.filter(Boolean));
+	const isAdmin = (user) => Boolean(user?.email) && adminEmails.has(user.email);
+	const deliveryEtaMinutes = env.DELIVERY_ETA_MINUTES?.trim() ? Number(env.DELIVERY_ETA_MINUTES) : 35;
+	if (!Number.isInteger(deliveryEtaMinutes) || deliveryEtaMinutes < 5 || deliveryEtaMinutes > 240) {
+		throw new Error('DELIVERY_ETA_MINUTES must be a whole number of minutes between 5 and 240.');
+	}
+	const payOnDeliveryEnabled = env.APP_MODE !== 'preview' && env.PAY_ON_DELIVERY?.trim() !== 'false';
+	const orderNotificationEmails = (env.ORDER_NOTIFICATION_EMAIL?.trim() || [...adminEmails].join(','))
+		.split(',')
+		.map((email) => email.trim().toLowerCase())
+		.filter((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
+	const orderEmailEnabled = () => env.APP_MODE !== 'preview' && Boolean(deliverEmail || smtpTransport);
+	const customerView = (order) => ({
+		...customerOrderView(order),
+		estimatedDeliveryAt: estimatedDeliveryAt(order, deliveryEtaMinutes)
+	});
+	const adminView = (order) => ({
+		...adminOrderView(order),
+		estimatedDeliveryAt: estimatedDeliveryAt(order, deliveryEtaMinutes)
+	});
+	const storeOrigin = (request) => {
+		if (allowedAppOrigin) return allowedAppOrigin;
+		try {
+			if (request?.headers.origin) return new URL(request.headers.origin).origin;
+		} catch {
+			// Fall through to the default origin.
+		}
+		return authAppOrigin || 'http://127.0.0.1:5173';
+	};
+
+	// Email is sent after the response so a slow mail server never delays a customer.
+	function queueEmail(message, description) {
+		if (!orderEmailEnabled() || !message.to) return;
+		setImmediate(() => {
+			void (async () => {
+				try {
+					if (deliverEmail) await deliverEmail(message);
+					else await smtpTransport.sendMail({ from: smtpFrom, ...message });
+				} catch (error) {
+					console.error(`Could not send the ${description} email:`, {
+						code: error.code,
+						command: error.command,
+						responseCode: error.responseCode
+					});
+				}
+			})();
+		});
+	}
+
+	function emailNewOrder(order, request, trackingToken) {
+		const id = shortOrderId(order.id);
+		const origin = storeOrigin(request);
+		const view = customerView(order);
+		const eta = view.estimatedDeliveryAt
+			? new Date(view.estimatedDeliveryAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+			: '';
+		if (orderNotificationEmails.length) {
+			queueEmail({
+				to: orderNotificationEmails.join(', '),
+				subject: `New Food 4 U order #${id} · ${formatMoney(order.total, order.currency)}`,
+				text: [
+					`A new order just came in (#${id}).`,
+					'',
+					'Customer',
+					`  ${order.customer.name}`,
+					`  ${order.customer.email}`,
+					...(order.customer.phone ? [`  ${order.customer.phone}`] : []),
+					`  ${order.customer.address || 'Delivery address not provided yet'}`,
+					...(order.customer.notes ? [`  Notes: ${order.customer.notes}`] : []),
+					'',
+					'Order',
+					...orderSummaryLines(order),
+					'',
+					`Open the kitchen dashboard: ${new URL('/admin', origin)}`
+				].join('\n')
+			}, 'new-order notification');
+		}
+		const trackingUrl = trackingToken
+			? `${new URL('/', origin)}?${new URLSearchParams({ track: order.id, token: trackingToken })}`
+			: '';
+		queueEmail({
+			to: order.customer.email,
+			subject: `Your Food 4 U order #${id} is confirmed`,
+			text: [
+				`Hi ${order.customer.name},`,
+				'',
+				`Thanks for your order! The kitchen has it${eta ? ` and it should arrive around ${eta}` : ''}.`,
+				'',
+				...orderSummaryLines(order),
+				...(order.customer.address ? ['', `Delivering to: ${order.customer.address}`] : []),
+				'',
+				trackingUrl
+					? `Follow your order live: ${trackingUrl}`
+					: 'Follow your order live in the Food 4 U app or in your account on the website.',
+				'',
+				'— Food 4 U'
+			].join('\n')
+		}, 'order confirmation');
+	}
+
+	function emailStatusChange(order) {
+		const id = shortOrderId(order.id);
+		const messages = {
+			out_for_delivery: [
+				`Your Food 4 U order #${id} is on its way`,
+				`Good news, ${order.customer.name}: your rider has picked up your order and is heading to you now.`
+			],
+			cancelled: [
+				`Your Food 4 U order #${id} was cancelled`,
+				`Sorry, ${order.customer.name}: we had to cancel your order. If you already paid, a refund will follow. Reply to this email if you have questions.`
+			]
+		};
+		const message = messages[order.fulfillment];
+		if (!message || !order.customer?.email) return;
+		queueEmail({
+			to: order.customer.email,
+			subject: message[0],
+			text: [message[1], '', ...orderSummaryLines(order), '', '— Food 4 U'].join('\n')
+		}, `${order.fulfillment} status`);
+	}
 	const smtpHost = env.SMTP_HOST?.trim() ?? '';
 	const smtpFrom = env.SMTP_FROM?.trim() ?? '';
 	const smtpUser = env.SMTP_USER?.trim() ?? '';
@@ -410,25 +679,61 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	const authAppOrigin = allowedAppOrigin || (env.NODE_ENV === 'production' ? '' : 'http://127.0.0.1:5173');
 	const googleClientId = env.GOOGLE_CLIENT_ID?.trim() ?? '';
 	const googleClientSecret = env.GOOGLE_CLIENT_SECRET?.trim() ?? '';
-	const githubClientId = env.GITHUB_CLIENT_ID?.trim() ?? '';
-	const githubClientSecret = env.GITHUB_CLIENT_SECRET?.trim() ?? '';
 	if (Boolean(googleClientId) !== Boolean(googleClientSecret)) {
 		throw new Error('Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to enable Google sign-in.');
 	}
-	if (Boolean(githubClientId) !== Boolean(githubClientSecret)) {
-		throw new Error('Set both GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to enable GitHub sign-in.');
-	}
 	const socialProviders = {
-		google: env.APP_MODE !== 'preview' && Boolean(authAppOrigin && googleClientId && googleClientSecret),
-		github: env.APP_MODE !== 'preview' && Boolean(authAppOrigin && githubClientId && githubClientSecret)
+		google: env.APP_MODE !== 'preview' && Boolean(authAppOrigin && googleClientId && googleClientSecret)
 	};
 	const authRateLimits = new Map();
-	const chatRateLimits = new Map();
+	const orderRateLimits = new Map();
 	const oauthTransactions = new Map();
 	let writeQueue = Promise.resolve();
 	let accessToken = '';
 	let accessTokenExpiresAt = 0;
 	let accessTokenRequest = null;
+	const eventStreams = new Set();
+
+	function sendEvent(response, event, data) {
+		response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+	}
+
+	// Opens a Server-Sent Events stream. Streams end after a fixed lifetime; browsers reconnect
+	// automatically, which re-checks the caller's session or tracking token.
+	function openEventStream(response, subscriber) {
+		if (eventStreams.size >= maxEventStreams) {
+			throw new ApiError(503, 'Live updates are busy right now. Please refresh in a moment.');
+		}
+		response.writeHead(200, {
+			'Content-Type': 'text/event-stream; charset=utf-8',
+			'Cache-Control': 'no-store',
+			Connection: 'keep-alive',
+			'X-Accel-Buffering': 'no',
+			'X-Content-Type-Options': 'nosniff'
+		});
+		response.write('retry: 5000\n\n');
+		const stream = { response, ...subscriber };
+		eventStreams.add(stream);
+		const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), eventStreamHeartbeatMilliseconds);
+		const lifetime = setTimeout(() => response.end(), eventStreamLifetimeMilliseconds);
+		heartbeat.unref();
+		lifetime.unref();
+		response.on('close', () => {
+			clearInterval(heartbeat);
+			clearTimeout(lifetime);
+			eventStreams.delete(stream);
+		});
+		return stream;
+	}
+
+	function broadcastOrder(order) {
+		for (const stream of eventStreams) {
+			if (stream.admin) sendEvent(stream.response, 'order', adminView(order));
+			else if ((stream.userId && stream.userId === order.userId) || stream.orderId === order.id) {
+				sendEvent(stream.response, 'order', customerView(order));
+			}
+		}
+	}
 
 	async function mutateJsonArray(filePath, update, description) {
 		const previousWrite = writeQueue;
@@ -478,40 +783,26 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		}
 	}
 
-	function enforceAuthRateLimit(request, response) {
+	function enforceRateLimit(limits, request, response, maximum, message) {
 		const now = Date.now();
 		const key = request.socket.remoteAddress ?? 'unknown';
-		let state = authRateLimits.get(key);
+		let state = limits.get(key);
 		if (!state || state.resetAt <= now) state = { count: 0, resetAt: now + 15 * 60 * 1000 };
 		state.count += 1;
-		authRateLimits.set(key, state);
-		if (authRateLimits.size > 10000) {
-			for (const [ip, entry] of authRateLimits) {
-				if (entry.resetAt <= now || authRateLimits.size > 10000) authRateLimits.delete(ip);
+		limits.set(key, state);
+		if (limits.size > 10000) {
+			for (const [ip, entry] of limits) {
+				if (entry.resetAt <= now || limits.size > 10000) limits.delete(ip);
 			}
 		}
-		if (state.count > 10) {
+		if (state.count > maximum) {
 			response.setHeader('Retry-After', String(Math.max(1, Math.ceil((state.resetAt - now) / 1000))));
-			throw new ApiError(429, 'Too many sign-in attempts. Please wait and try again.');
+			throw new ApiError(429, message);
 		}
 	}
 
-	function enforceChatRateLimit(request, response) {
-		const now = Date.now();
-		const key = request.socket.remoteAddress ?? 'unknown';
-		let state = chatRateLimits.get(key);
-		if (!state || state.resetAt <= now) state = { count: 0, resetAt: now + 60 * 1000 };
-		state.count += 1;
-		chatRateLimits.set(key, state);
-		if (chatRateLimits.size > 10000) {
-			for (const [ip, entry] of chatRateLimits) {
-				if (entry.resetAt <= now || chatRateLimits.size > 10000) chatRateLimits.delete(ip);
-			}
-		}
-		if (state.count > 20) {
-			response.setHeader('Retry-After', String(Math.max(1, Math.ceil((state.resetAt - now) / 1000))));
-			throw new ApiError(429, 'Too many chat messages. Please wait a minute and try again.');
-		}
+	function enforceAuthRateLimit(request, response) {
+		enforceRateLimit(authRateLimits, request, response, 10, 'Too many sign-in attempts. Please wait and try again.');
 	}
 
 	async function getGoogleOAuthConfiguration() {
@@ -521,52 +812,6 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			{ client_secret: googleClientSecret },
 			oauthClient.ClientSecretPost(googleClientSecret)
 		);
-	}
-
-	async function getGitHubOAuthIdentity(code, redirectUri) {
-		const tokenResponse = await fetchImpl('https://github.com/login/oauth/access_token', {
-			method: 'POST',
-			headers: {
-				Accept: 'application/json',
-				'Content-Type': 'application/x-www-form-urlencoded'
-			},
-			body: new URLSearchParams({
-				client_id: githubClientId,
-				client_secret: githubClientSecret,
-				code,
-				redirect_uri: redirectUri
-			})
-		});
-		if (!tokenResponse.ok) throw new Error(`GitHub token exchange failed with status ${tokenResponse.status}.`);
-		const tokenResult = await tokenResponse.json();
-		if (typeof tokenResult.access_token !== 'string' || !tokenResult.access_token) {
-			throw new Error('GitHub did not return an access token.');
-		}
-
-		const headers = {
-			Accept: 'application/vnd.github+json',
-			Authorization: `Bearer ${tokenResult.access_token}`,
-			'User-Agent': 'Food-4-U',
-			'X-GitHub-Api-Version': '2022-11-28'
-		};
-		const userResponse = await fetchImpl('https://api.github.com/user', { headers });
-		if (!userResponse.ok) throw new Error(`GitHub profile request failed with status ${userResponse.status}.`);
-		const githubUser = await userResponse.json();
-		const subject = typeof githubUser.id === 'number' || typeof githubUser.id === 'string'
-			? String(githubUser.id)
-			: '';
-		if (!subject) throw new Error('GitHub did not return a valid user ID.');
-
-		const emailResponse = await fetchImpl('https://api.github.com/user/emails', { headers });
-		if (!emailResponse.ok) throw new Error(`GitHub email request failed with status ${emailResponse.status}.`);
-		const emails = await emailResponse.json();
-		if (!Array.isArray(emails)) throw new Error('GitHub returned an invalid email list.');
-		const email = emails.find((entry) => entry?.primary === true && entry?.verified === true)
-			?? emails.find((entry) => entry?.verified === true);
-		if (typeof email?.email !== 'string') {
-			throw new ApiError(403, 'GitHub must provide a verified email address to sign in.');
-		}
-		return { sub: subject, email: email.email, email_verified: true, picture: githubUser.avatar_url };
 	}
 
 	function redirectToStore(response, parameters = {}) {
@@ -737,8 +982,45 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			id: user.id,
 			email: user.email,
 			createdAt: user.createdAt,
+			isAdmin: isAdmin(user),
 			...(avatarUrl ? { avatarUrl } : {})
 		};
+	}
+
+	function hasSessionCredentials(request) {
+		const hasMobileSession = isNativeClient(request)
+			&& typeof request.headers.authorization === 'string'
+			&& request.headers.authorization.startsWith('Bearer ');
+		return Boolean(getCookie(request, sessionCookieName) || hasMobileSession);
+	}
+
+	async function requireAdmin(request) {
+		const { user } = await getAuthenticatedUser(request);
+		if (!isAdmin(user)) throw new ApiError(403, 'Admin access is required.');
+		return user;
+	}
+
+	// A customer may follow an order with its tracking token, or by being signed in as its owner.
+	// Anything else gets the same 404 so order IDs cannot be probed.
+	async function findTrackableOrder(request, url, orderId) {
+		if (!uuidPattern.test(orderId)) throw new ApiError(404, 'Order not found.');
+		const order = await mutateOrders(async (orders) => ({
+			value: orders.find((entry) => entry.id === orderId) ?? null
+		}));
+		if (!order) throw new ApiError(404, 'Order not found.');
+		const token = url.searchParams.get('token') ?? '';
+		if (/^[A-Za-z0-9_-]{43}$/.test(token) && hexDigestsMatch(hashToken(token), order.trackingTokenHash)) {
+			return order;
+		}
+		if (order.userId && hasSessionCredentials(request)) {
+			try {
+				const { user } = await getAuthenticatedUser(request);
+				if (user.id === order.userId) return order;
+			} catch (error) {
+				if (!(error instanceof ApiError)) throw error;
+			}
+		}
+		throw new ApiError(404, 'Order not found.');
 	}
 
 	async function getAccessToken() {
@@ -894,24 +1176,28 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				sendJson(response, 200, {
 					accountsEnabled: env.APP_MODE !== 'preview',
 					passwordResetEnabled,
-					socialProviders
+					socialProviders,
+					pricing: publicPricing,
+					payOnDelivery: payOnDeliveryEnabled,
+					deliveryEtaMinutes,
+					orderEmails: orderEmailEnabled()
 				});
 				return;
 			}
-			if (env.APP_MODE === 'preview' && (url.pathname.startsWith('/api/auth/') || url.pathname.startsWith('/api/account/'))) {
+			if (env.APP_MODE === 'preview' && (url.pathname.startsWith('/api/auth/')
+				|| url.pathname.startsWith('/api/account/')
+				|| url.pathname.startsWith('/api/admin/'))) {
 				throw new ApiError(503, 'Accounts are disabled for this public preview.');
 			}
-			const oauthStartMatch = url.pathname.match(/^\/api\/auth\/(google|github)\/start$/);
+			const oauthStartMatch = url.pathname.match(/^\/api\/auth\/(google)\/start$/);
 			if (request.method === 'GET' && oauthStartMatch) {
 				const provider = oauthStartMatch[1];
 				if (!socialProviders[provider]) throw new ApiError(503, `${provider} sign-in is not configured.`);
 				enforceAuthRateLimit(request, response);
 				const state = oauthClient.randomState();
-				const nonce = provider === 'google' ? oauthClient.randomNonce() : '';
-				const codeVerifier = provider === 'google' ? oauthClient.randomPKCECodeVerifier() : '';
-				const codeChallenge = provider === 'google'
-					? await oauthClient.calculatePKCECodeChallenge(codeVerifier)
-					: '';
+				const nonce = oauthClient.randomNonce();
+				const codeVerifier = oauthClient.randomPKCECodeVerifier();
+				const codeChallenge = await oauthClient.calculatePKCECodeChallenge(codeVerifier);
 				const now = Date.now();
 				for (const [savedState, transaction] of oauthTransactions) {
 					if (transaction.createdAt < now - 10 * 60 * 1000) oauthTransactions.delete(savedState);
@@ -920,28 +1206,18 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				let authorizationUrl;
 				try {
 					const redirectUri = new URL(`/api/auth/${provider}/callback`, authAppOrigin).toString();
-					if (provider === 'github') {
-						authorizationUrl = new URL('https://github.com/login/oauth/authorize');
-						authorizationUrl.search = new URLSearchParams({
-							client_id: githubClientId,
-							redirect_uri: redirectUri,
-							scope: 'read:user user:email',
-							state
-						}).toString();
-					} else {
-						const configuration = await getGoogleOAuthConfiguration();
-						authorizationUrl = oauthClient.buildAuthorizationUrl(configuration, {
-							redirect_uri: redirectUri,
-							response_type: 'code',
-							response_mode: 'query',
-							scope: 'openid email profile',
-							state,
-							nonce,
-							code_challenge: codeChallenge,
-							code_challenge_method: 'S256',
-							prompt: 'select_account'
-						});
-					}
+					const configuration = await getGoogleOAuthConfiguration();
+					authorizationUrl = oauthClient.buildAuthorizationUrl(configuration, {
+						redirect_uri: redirectUri,
+						response_type: 'code',
+						response_mode: 'query',
+						scope: 'openid email profile',
+						state,
+						nonce,
+						code_challenge: codeChallenge,
+						code_challenge_method: 'S256',
+						prompt: 'select_account'
+					});
 				} catch (error) {
 					oauthTransactions.delete(state);
 					console.error('Could not initialize OAuth sign-in:', { provider, code: error.code });
@@ -965,7 +1241,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				response.end();
 				return;
 			}
-			const oauthCallbackMatch = url.pathname.match(/^\/api\/auth\/(google|github)\/callback$/);
+			const oauthCallbackMatch = url.pathname.match(/^\/api\/auth\/(google)\/callback$/);
 			if (request.method === 'GET' && oauthCallbackMatch) {
 				const provider = oauthCallbackMatch[1];
 				const state = url.searchParams.get('state') ?? '';
@@ -987,26 +1263,19 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				}
 				try {
 					const redirectUri = new URL(`/api/auth/${provider}/callback`, authAppOrigin).toString();
-					let claims;
-					if (provider === 'github') {
-						const code = url.searchParams.get('code') ?? '';
-						if (!code) throw new ApiError(400, 'GitHub did not return an authorization code.');
-						claims = await getGitHubOAuthIdentity(code, redirectUri);
-					} else {
-						const configuration = await getGoogleOAuthConfiguration();
-						const tokens = await oauthClient.authorizationCodeGrant(
-							configuration,
-							new URL(request.url, authAppOrigin),
-							{
-								expectedState: state,
-								expectedNonce: transaction.nonce,
-								pkceCodeVerifier: transaction.codeVerifier,
-								idTokenExpected: true
-							},
-							{ redirect_uri: redirectUri }
-						);
-						claims = tokens.claims();
-					}
+					const configuration = await getGoogleOAuthConfiguration();
+					const tokens = await oauthClient.authorizationCodeGrant(
+						configuration,
+						new URL(request.url, authAppOrigin),
+						{
+							expectedState: state,
+							expectedNonce: transaction.nonce,
+							pkceCodeVerifier: transaction.codeVerifier,
+							idTokenExpected: true
+						},
+						{ redirect_uri: redirectUri }
+					);
+					const claims = tokens.claims();
 					const user = await findOrCreateOAuthUser(provider, claims);
 					await issueSession(user, response);
 					clearOAuthStateCookie(response, provider);
@@ -1265,103 +1534,184 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					value: records
 						.filter((order) => order.userId === user.id)
 						.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-						.map((order) => ({
-							id: order.id,
-							createdAt: order.createdAt,
-							completedAt: order.completedAt ?? null,
-							status: order.status,
-							currency: order.currency,
-							total: order.total,
-							items: order.items
-						}))
+						.map((order) => customerView(order))
 				}));
 				sendJson(response, 200, { orders });
+				return;
+			}
+			if (request.method === 'GET' && url.pathname === '/api/account/orders/events') {
+				const { user } = await getAuthenticatedUser(request);
+				openEventStream(response, { userId: user.id });
+				sendEvent(response, 'ready', { ok: true });
+				return;
+			}
+			const trackingEventsMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/events$/);
+			if (request.method === 'GET' && trackingEventsMatch) {
+				const order = await findTrackableOrder(request, url, trackingEventsMatch[1]);
+				openEventStream(response, { orderId: order.id });
+				sendEvent(response, 'order', customerView(order));
+				return;
+			}
+			const trackingMatch = url.pathname.match(/^\/api\/orders\/([^/]+)$/);
+			if (request.method === 'GET' && trackingMatch) {
+				const order = await findTrackableOrder(request, url, trackingMatch[1]);
+				sendJson(response, 200, { order: customerView(order) });
+				return;
+			}
+			if (request.method === 'GET' && url.pathname === '/api/admin/orders') {
+				await requireAdmin(request);
+				const view = url.searchParams.get('view') ?? 'active';
+				if (!['active', 'paid', 'unpaid', 'all'].includes(view)) {
+					throw new ApiError(400, 'Choose a valid order view: active, paid, unpaid, or all.');
+				}
+				const orders = await mutateOrders(async (records) => ({
+					value: records
+						.filter((order) => {
+							const paid = Boolean(order.fulfillment) || paidOrderStatuses.has(order.status);
+							if (view === 'active') return paid && !finalFulfillmentStatuses.has(order.fulfillment);
+							if (view === 'paid') return paid;
+							if (view === 'unpaid') return order.status === 'created';
+							return true;
+						})
+						.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+						.slice(0, 200)
+						.map((order) => adminView(order))
+				}));
+				sendJson(response, 200, { orders });
+				return;
+			}
+			const adminOrderMatch = url.pathname.match(/^\/api\/admin\/orders\/([^/]+)$/);
+			if (request.method === 'PATCH' && adminOrderMatch) {
+				validateSameOrigin(request);
+				await requireAdmin(request);
+				const payload = await readJson(request);
+				const fulfillment = payload?.fulfillment;
+				if (!fulfillmentStatuses.includes(fulfillment)) {
+					throw new ApiError(400, `Fulfillment must be one of: ${fulfillmentStatuses.join(', ')}.`);
+				}
+				const result = await mutateOrders(async (orders) => {
+					const order = orders.find((entry) => entry.id === adminOrderMatch[1]);
+					if (!order) throw new ApiError(404, 'Order not found.');
+					if (!order.fulfillment) throw new ApiError(409, 'Only paid orders can be updated.');
+					if (order.fulfillment === fulfillment) return { value: { order, changed: false } };
+					if (finalFulfillmentStatuses.has(order.fulfillment)) {
+						throw new ApiError(409, `This order is already ${order.fulfillment} and cannot be changed.`);
+					}
+					order.fulfillment = fulfillment;
+					if (fulfillment === 'delivered' && order.status === 'pay_on_delivery') {
+						order.status = 'completed';
+						order.completedAt = new Date().toISOString();
+					}
+					order.fulfillmentHistory = [
+						...(Array.isArray(order.fulfillmentHistory) ? order.fulfillmentHistory : []),
+						{ status: fulfillment, at: new Date().toISOString() }
+					];
+					return { changed: true, value: { order, changed: true } };
+				});
+				if (result.changed) {
+					broadcastOrder(result.order);
+					emailStatusChange(result.order);
+				}
+				sendJson(response, 200, { order: adminView(result.order) });
+				return;
+			}
+			if (request.method === 'GET' && url.pathname === '/api/admin/events') {
+				await requireAdmin(request);
+				openEventStream(response, { admin: true });
+				sendEvent(response, 'ready', { ok: true });
+				return;
+			}
+			if (request.method === 'GET' && url.pathname === '/api/admin/menu') {
+				await requireAdmin(request);
+				sendJson(response, 200, { menu: getMenu(), currency: paypalCurrency });
+				return;
+			}
+			const adminMenuMatch = url.pathname.match(/^\/api\/admin\/menu\/([^/]+)$/);
+			if (request.method === 'PATCH' && adminMenuMatch) {
+				validateSameOrigin(request);
+				await requireAdmin(request);
+				const current = getMenu().find((product) => product.id === adminMenuMatch[1]);
+				if (!current) throw new ApiError(404, 'Dish not found.');
+				const payload = await readJson(request);
+				if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+					throw new ApiError(400, 'Send a price, an availability flag, or both.');
+				}
+				let priceCents = toCents(current.price);
+				if ('price' in payload) {
+					const price = payload.price;
+					if (typeof price !== 'number' || !Number.isFinite(price) || price < 0.5 || price > 1000
+						|| Math.abs(price * 100 - Math.round(price * 100)) > 1e-6) {
+						throw new ApiError(400, 'Price must be between 0.50 and 1000.00 with at most two decimals.');
+					}
+					priceCents = toCents(price);
+				}
+				let available = current.available;
+				if ('available' in payload) {
+					if (typeof payload.available !== 'boolean') throw new ApiError(400, 'Availability must be true or false.');
+					available = payload.available;
+				}
+				saveMenuOverrideStatement.run(current.id, priceCents, available ? 1 : 0, new Date().toISOString());
+				sendJson(response, 200, { product: getMenu().find((product) => product.id === current.id) });
+				return;
+			}
+			if (request.method === 'POST' && url.pathname === '/api/orders') {
+				if (!payOnDeliveryEnabled) throw new ApiError(503, 'Pay on delivery is not available on this server.');
+				validateSameOrigin(request);
+				enforceRateLimit(orderRateLimits, request, response, 5, 'Too many orders from this connection. Please wait a few minutes and try again.');
+				const payload = await readJson(request);
+				const validated = validateOrder(payload, getMenu(), pricing);
+				const delivery = validateDeliveryDetails(payload.customer);
+				const user = hasSessionCredentials(request) ? (await getAuthenticatedUser(request)).user : null;
+				const trackingToken = randomBytes(32).toString('base64url');
+				const now = new Date().toISOString();
+				const order = {
+					id: randomUUID(),
+					createdAt: now,
+					status: 'pay_on_delivery',
+					paymentMethod: 'cash',
+					userId: user?.id ?? null,
+					currency: paypalCurrency,
+					trackingTokenHash: hashToken(trackingToken),
+					fulfillment: 'received',
+					fulfillmentHistory: [{ status: 'received', at: now }],
+					...validated,
+					customer: { ...validated.customer, ...delivery }
+				};
+				await mutateOrders(async (orders) => {
+					orders.push(order);
+					return { changed: true };
+				});
+				broadcastOrder(order);
+				emailNewOrder(order, request, trackingToken);
+				sendJson(response, 201, { orderId: order.id, trackingToken, order: customerView(order) });
+				return;
+			}
+			if (request.method === 'POST' && url.pathname === '/api/checkout/quote') {
+				const payload = await readJson(request);
+				const quote = priceItems(payload?.items, getMenu(), pricing);
+				sendJson(response, 200, {
+					currency: paypalCurrency,
+					subtotal: quote.subtotal,
+					deliveryFee: quote.deliveryFee,
+					tax: quote.tax,
+					total: quote.total,
+					taxRate: pricing.taxRate,
+					freeDeliveryThreshold: publicPricing.freeDeliveryThreshold
+				});
 				return;
 			}
 			if (request.method === 'GET' && url.pathname === '/api/products') {
 				const category = url.searchParams.get('category');
 				const search = url.searchParams.get('search')?.trim().toLowerCase();
-				const categories = ['burgers', 'pizza', 'bowls', 'salads', 'sides', 'desserts', 'drinks', 'specials'];
-				if (category && category !== 'all' && !categories.includes(category)) {
+				if (category && category !== 'all' && !menuCategories.includes(category)) {
 					throw new ApiError(400, 'Choose a valid menu category or all.');
 				}
-				const result = products.filter((product) => {
+				const result = getMenu().filter((product) => {
 					const matchesCategory = !category || category === 'all' || product.category === category;
 					const matchesSearch = !search || `${product.name} ${product.detail}`.toLowerCase().includes(search);
-					return matchesCategory && matchesSearch;
-				});
+					return product.available && matchesCategory && matchesSearch;
+				}).map(publicProduct);
 				sendJson(response, 200, result);
-				return;
-			}
-			if (request.method === 'POST' && url.pathname === '/api/chat/completions') {
-				validateSameOrigin(request);
-				enforceChatRateLimit(request, response);
-				const payload = await readJson(request);
-				const messages = validateChatMessages(payload?.messages);
-				if (!chatApiKey) {
-					sendJson(response, 200, {
-						model: 'food4u-menu-fallback',
-						choices: [{ message: { role: 'assistant', content: getMenuAssistantFallback(messages) } }]
-					});
-					return;
-				}
-				let chatEndpoint;
-				try {
-					const baseUrl = new URL(chatApiBaseUrl);
-					if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password
-						|| baseUrl.search || baseUrl.hash) throw new Error('Invalid chat provider URL.');
-					chatEndpoint = `${chatApiBaseUrl.replace(/\/+$/, '')}/chat/completions`;
-				} catch {
-					throw new ApiError(503, 'The menu assistant URL is not configured correctly.');
-				}
-				const menuContext = products.map((product) =>
-					`- ${product.name}: ${product.detail} (${product.category}), $${product.price.toFixed(2)}`
-				).join('\n');
-				let upstream;
-				try {
-					upstream = await fetchImpl(chatEndpoint, {
-						method: 'POST',
-						headers: {
-							Authorization: `Bearer ${chatApiKey}`,
-							'Content-Type': 'application/json'
-						},
-						body: JSON.stringify({
-							model: chatModel,
-							messages: [
-								{
-									role: 'system',
-									content: `You are Food 4 U's friendly menu assistant. Help customers choose from the current menu and answer basic ordering questions. Be concise and welcoming. Do not claim to place or change orders or guarantee availability. For allergy or food-safety questions, explain that customers should contact the shop to confirm. Current menu:\n${menuContext}`
-								},
-								...messages
-							]
-						}),
-						signal: AbortSignal.timeout(45000)
-					});
-				} catch {
-					sendJson(response, 200, {
-						model: 'food4u-menu-fallback',
-						choices: [{ message: { role: 'assistant', content: getMenuAssistantFallback(messages) } }]
-					});
-					return;
-				}
-				if (!upstream.ok) {
-					if (upstream.status === 429) {
-						throw new ApiError(429, 'The AI provider has rate-limited this key. Please wait for its cooldown to reset or configure another provider key.');
-					}
-					if ([401, 403].includes(upstream.status)) {
-						throw new ApiError(503, 'The AI provider rejected the configured key. Check LLM_API_KEY.');
-					}
-					throw new ApiError(502, 'The menu assistant could not complete that request. Please try again.');
-				}
-				const completion = await upstream.json().catch(() => null);
-				const content = completion?.choices?.[0]?.message?.content;
-				if (typeof content !== 'string' || !content.trim()) {
-					throw new ApiError(502, 'The menu assistant returned an unexpected response. Please try again.');
-				}
-				sendJson(response, 200, {
-					model: chatModel,
-					choices: [{ message: { role: 'assistant', content: content.trim() } }]
-				});
 				return;
 			}
 			if (request.method === 'GET' && url.pathname === '/api/paypal/config') {
@@ -1375,13 +1725,11 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			}
 			if (request.method === 'POST' && url.pathname === '/api/paypal/orders') {
 				if (!paypalEnabled) throw new ApiError(503, 'PayPal checkout is not configured.');
-				const validated = validateOrder(await readJson(request));
-				const hasMobileSession = isNativeClient(request)
-					&& typeof request.headers.authorization === 'string'
-					&& request.headers.authorization.startsWith('Bearer ');
-				const user = getCookie(request, sessionCookieName) || hasMobileSession
+				const validated = validateOrder(await readJson(request), getMenu(), pricing);
+				const user = hasSessionCredentials(request)
 					? (await getAuthenticatedUser(request)).user
 					: null;
+				const trackingToken = randomBytes(32).toString('base64url');
 				const order = {
 					id: randomUUID(),
 					createdAt: new Date().toISOString(),
@@ -1390,9 +1738,10 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					paypalOrderId: '',
 					paypalCaptureId: '',
 					currency: paypalCurrency,
+					trackingTokenHash: hashToken(trackingToken),
 					...validated
 				};
-				const amount = order.total.toFixed(2);
+				const money = (value) => ({ currency_code: order.currency, value: value.toFixed(2) });
 				const paypalOrder = await paypalRequest('/v2/checkout/orders', {
 					method: 'POST',
 					requestId: order.id,
@@ -1405,13 +1754,18 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 								name: item.name.slice(0, 127),
 								sku: `${item.productId}-${item.size}`,
 								quantity: String(item.quantity),
-								unit_amount: { currency_code: order.currency, value: item.unitPrice.toFixed(2) },
+								unit_amount: money(item.unitPrice),
+								...(order.tax > 0 ? { tax: money(item.unitTax) } : {}),
 								category: 'PHYSICAL_GOODS'
 							})),
 							amount: {
 								currency_code: order.currency,
-								value: amount,
-								breakdown: { item_total: { currency_code: order.currency, value: amount } }
+								value: order.total.toFixed(2),
+								breakdown: {
+									item_total: money(order.subtotal),
+									...(order.deliveryFee > 0 ? { shipping: money(order.deliveryFee) } : {}),
+									...(order.tax > 0 ? { tax_total: money(order.tax) } : {})
+								}
 							}
 						}],
 						application_context: {
@@ -1437,7 +1791,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					orders.push(order);
 					return { changed: true };
 				});
-				sendJson(response, 201, { id: paypalOrder.id, approvalUrl });
+				sendJson(response, 201, { id: paypalOrder.id, approvalUrl, orderId: order.id, trackingToken });
 				return;
 			}
 			const captureMatch = url.pathname.match(/^\/api\/paypal\/orders\/([^/]+)\/capture$/);
@@ -1461,13 +1815,14 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				const shippingAddress = formatAddress(purchaseUnit.shipping?.address);
 				const customerName = purchaseUnit.shipping?.name?.full_name || order.customer.name;
 				const customerEmail = orderDetails.payer?.email_address || order.customer.email;
+				let becamePaid = false;
 				const updatedOrder = await mutateOrders(async (orders) => {
 					const current = orders.find((entry) => entry.id === order.id);
 					if (!current) throw new ApiError(404, 'Order not found.');
 					if (current.status === 'created') {
-						current.status = 'completed';
-						current.completedAt = new Date().toISOString();
-						current.paypalCaptureId = capture.id;
+						markOrderPaid(current, capture.id);
+						current.paymentMethod = 'paypal';
+						becamePaid = true;
 						current.customer.name = customerName;
 						current.customer.email = customerEmail;
 						current.customer.address = shippingAddress;
@@ -1475,6 +1830,8 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					}
 					return { value: current };
 				});
+				broadcastOrder(updatedOrder);
+				if (becamePaid) emailNewOrder(updatedOrder, request, '');
 				sendJson(response, 200, {
 					status: updatedOrder.status,
 					orderId: updatedOrder.id,
@@ -1490,17 +1847,19 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				const paypalOrderId = resource?.supplementary_data?.related_ids?.order_id;
 				const captureId = resource?.id;
 				if (typeof paypalOrderId === 'string' && typeof captureId === 'string') {
+					let webhookChanged = false;
+					let webhookBecamePaid = false;
 					const updatedOrder = await mutateOrders(async (orders) => {
 						const order = orders.find((entry) =>
 							entry.paypalOrderId === paypalOrderId || entry.paypalCaptureId === captureId);
 						if (!order) return { value: null };
 						if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED'
+							&& ['created', 'completed'].includes(order.status)
 							&& resource.amount?.value === order.total.toFixed(2)
 							&& resource.amount?.currency_code === order.currency) {
-							order.status = 'completed';
-							order.completedAt ||= new Date().toISOString();
-							order.paypalCaptureId = captureId;
-							return { changed: true, value: order };
+							webhookBecamePaid = order.status === 'created';
+							webhookChanged = markOrderPaid(order, captureId);
+							return { changed: webhookChanged, value: order };
 						}
 						if (event.event_type === 'PAYMENT.CAPTURE.REFUNDED'
 							&& order.paypalCaptureId === captureId
@@ -1522,6 +1881,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 							});
 							const refundedCents = order.refunds.reduce((sum, refund) => sum + Math.round(refund.amount * 100), 0);
 							order.status = refundedCents >= Math.round(order.total * 100) ? 'refunded' : 'partially_refunded';
+							webhookChanged = true;
 							return { changed: true, value: order };
 						}
 						if (event.event_type === 'PAYMENT.CAPTURE.REVERSED'
@@ -1529,6 +1889,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 							&& ['completed', 'partially_refunded'].includes(order.status)) {
 							order.status = 'reversed';
 							order.reversedAt = new Date().toISOString();
+							webhookChanged = true;
 							return { changed: true, value: order };
 						}
 						return { value: order };
@@ -1536,11 +1897,14 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					if (!updatedOrder && event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
 						console.error(`Verified PayPal webhook refers to an unknown order ${paypalOrderId}.`);
 					}
+					if (updatedOrder && webhookChanged) broadcastOrder(updatedOrder);
+					if (updatedOrder && webhookBecamePaid) emailNewOrder(updatedOrder, null, '');
 				}
 				sendJson(response, 200, { received: true });
 				return;
 			}
-			if (!url.pathname.startsWith('/api') && await serveStaticFile(request, response, staticDirectory, url.pathname)) return;
+			const staticPath = url.pathname === '/admin' || url.pathname === '/admin/' ? '/admin.html' : url.pathname;
+			if (!url.pathname.startsWith('/api') && await serveStaticFile(request, response, staticDirectory, staticPath)) return;
 			sendJson(response, 404, { error: 'Route not found.' });
 		} catch (error) {
 			if (error instanceof ApiError) {
@@ -1552,6 +1916,11 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			else response.destroy(error);
 		}
 	});
+	const closeServer = server.close.bind(server);
+	server.close = (callback) => {
+		for (const stream of eventStreams) stream.response.end();
+		return closeServer(callback);
+	};
 	server.on('close', () => accountDatabase.close());
 	return server;
 }
