@@ -6,11 +6,15 @@ that serves a locally photographed menu and handles accounts, orders, and
 PayPal checkout. An Expo app in `mobile/` brings the same menu to Android and
 iOS.
 
-![Cheeseburger from the Food 4 U menu](public/assets/food/burger-classic.jpg)
+![Party jollof rice with fried chicken from the Food 4 U menu](public/assets/food/jollof-rice.jpg)
 
 ## Features
 
 - **Menu browsing:** category filters, search, sorting, and saved dishes (favorites).
+- **Dish add-ons:** customers can customize a dish in its details (extra cheese, a large portion, "no onions"). Each add-on has its own price, and the server prices it with the dish.
+- **Compare dishes:** tap **Compare** on up to three dish photos, then open the comparison to see price, rating, ingredients and add-ons side by side, with the best price and top rating marked. Dishes can be added to the order straight from the comparison.
+- **Promo codes:** percent-off, amount-off, or free-delivery codes with optional minimum order, use limit, and expiry. You create them in the kitchen dashboard, and customers enter them at checkout.
+- **Order again:** signed-in customers can put any past order back in their cart in one click from their order history.
 - **Accounts:** self-hosted email/password sign-up and sign-in, with optional Google sign-in and password reset by email.
 - **Synced data:** signed-in customers keep their cart and favorites on the server. Guest carts stay in the browser.
 - **Pay on delivery:** customers order on the website with their phone, address and delivery notes, and pay the rider in cash or by transfer.
@@ -29,6 +33,8 @@ iOS.
 - [PayPal payments](#paypal-payments)
 - [Pay on delivery and order emails](#pay-on-delivery-and-order-emails)
 - [Delivery fees and tax](#delivery-fees-and-tax)
+- [Dish add-ons](#dish-add-ons)
+- [Promo codes](#promo-codes)
 - [Kitchen dashboard](#kitchen-dashboard)
 - [Live order tracking](#live-order-tracking)
 - [Testing on other devices](#testing-on-other-devices)
@@ -106,14 +112,15 @@ Never commit `.env`.
 | `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`   | Mail credentials and sender address.                                                                    |
 | `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`  | Turn on PayPal checkout.                                                                                |
 | `PAYPAL_ENV`                                | `sandbox` (default) or `live`.                                                                          |
-| `PAYPAL_CURRENCY`                           | Checkout currency (default `USD`).                                                                      |
+| `CURRENCY`                                  | The shop's currency (default `NGN`, naira). Menu prices in `server/catalog.js`, fees, and promo amounts are all in it. PayPal is turned off when it is `NGN`, because PayPal does not accept naira. `PAYPAL_CURRENCY` is accepted as an older name. |
 | `PAYPAL_WEBHOOK_ID`                         | Turns on verified PayPal webhook handling.                                                              |
 | `ADMIN_EMAILS`                              | Comma-separated account emails that can open the kitchen dashboard.                                     |
-| `DELIVERY_FEE`                              | Flat delivery fee per order, e.g. `2.99`. Default `0`.                                                  |
+| `DELIVERY_FEE`                              | Flat delivery fee per order, e.g. `1500` (₦1,500). Default `0`.                                         |
 | `FREE_DELIVERY_THRESHOLD`                   | Orders with a subtotal at or above this get free delivery. `0` (default) turns it off.                  |
 | `TAX_RATE`                                  | Tax percentage added to item prices, e.g. `7.5`. Default `0`.                                           |
 | `PAY_ON_DELIVERY`                           | `false` turns off pay-on-delivery ordering on the website. On by default (off in preview mode).         |
 | `ORDER_NOTIFICATION_EMAIL`                  | Comma-separated emails that receive new orders. Defaults to `ADMIN_EMAILS`. Needs SMTP.                 |
+| `WHATSAPP_NUMBER`                           | Your shop's WhatsApp number in international format, such as `+2348012345678`. Shows a "Send order on WhatsApp" button after checkout. |
 | `DELIVERY_ETA_MINUTES`                      | Minutes from order to estimated arrival, shown to customers and the kitchen. Default `35`.              |
 
 Restart the API after you change `.env`.
@@ -172,8 +179,10 @@ you move that state to shared storage.
    PAYPAL_CLIENT_ID=your-sandbox-client-id
    PAYPAL_CLIENT_SECRET=your-sandbox-secret
    PAYPAL_ENV=sandbox
-   PAYPAL_CURRENCY=USD
+   CURRENCY=USD
    ```
+
+   PayPal does not accept naira, so it only switches on when `CURRENCY` is one it supports (such as `USD`). With `CURRENCY=USD`, change the prices in `server/catalog.js` and your fees to dollar amounts too. A naira shop takes pay on delivery; for card payments in naira, a Nigerian provider such as Paystack or Flutterwave would be needed.
 
 3. Restart `npm run api`, then pay with a PayPal sandbox personal test account.
 
@@ -217,8 +226,8 @@ Emails are sent in the background, so a slow mail server never delays the custom
 The server adds delivery and tax to every order, so the browser or app can't change them.
 
 ```dotenv
-DELIVERY_FEE=2.99            # flat fee per order
-FREE_DELIVERY_THRESHOLD=35   # free delivery when the subtotal is at least this; 0 turns it off
+DELIVERY_FEE=1500            # flat fee per order (₦1,500)
+FREE_DELIVERY_THRESHOLD=20000  # free delivery when the subtotal is at least ₦20,000; 0 turns it off
 TAX_RATE=7.5                 # percent of item prices; use your local sales tax or VAT rate
 ```
 
@@ -228,11 +237,40 @@ TAX_RATE=7.5                 # percent of item prices; use your local sales tax 
 - The storefront's cart and checkout, and the mobile cart, get their totals from `POST /api/checkout/quote`.
 - All three settings default to `0`, so nothing is added until you set them. Restart the API after changing them.
 
+## Dish add-ons
+
+Each dish category has its own add-ons, defined in `categoryExtras` in `server/catalog.js` (for example, rice dishes offer extra fried chicken, extra dodo, moi moi, coleslaw, and "less pepper"). Free changes have a price of `0`.
+
+- Customers tick add-ons in a dish's details. The price and the **Add to order** button update as they choose. The quick **Add to order** button on a menu card adds the dish without add-ons.
+- The same dish with different add-ons becomes a separate cart line, and the add-ons are shown in the cart, the tracking screen, emails, the kitchen dashboard, and the PayPal item list.
+- The server prices each add-on from the catalog and refuses add-ons the dish doesn't offer. Tax is charged on the dish plus its add-ons.
+- To change add-ons, edit `categoryExtras` and restart the API. Add-on ids only need to be unique within a dish. Carts that hold a removed add-on drop it the next time they load.
+- The mobile app keeps add-ons chosen on the website in a synced cart, but doesn't offer them yet.
+
+## Promo codes
+
+Create codes in the kitchen dashboard under **Promo codes**:
+
+| Setting | Meaning |
+| --- | --- |
+| Code | 3 to 20 letters, numbers, `-` or `_`. Not case-sensitive for customers. |
+| Discount | **Percent off** (1–100), **Amount off** (in your checkout currency), or **Free delivery**. |
+| Minimum order | The food subtotal needed before the code works. Optional. |
+| Use limit | How many orders can use the code in total. Optional; leave it empty for no limit. |
+| Last day | The code stops working after the end of this day. Optional. |
+
+- Customers type the code at checkout and click **Apply**. The checkout shows the discount, or explains why the code doesn't apply (unknown, paused, expired, used up, or under the minimum).
+- Discounts come off the food subtotal. Tax is still charged on menu prices, and free delivery over `FREE_DELIVERY_THRESHOLD` is checked against the subtotal *after* the discount.
+- A use is counted when a pay-on-delivery order is placed, or when a PayPal payment is captured. Cancelling an order doesn't give the use back.
+- Pause a code with its switch to stop new orders from using it, or delete it. Past orders keep the code and discount they had.
+- There is no per-customer limit, so anyone who knows a code can use it until it runs out. Use a use limit for one-off codes.
+
 ## Kitchen dashboard
 
 The dashboard at **`/admin`** (`/admin.html` while running `npm run dev`) is for the restaurant team:
 
 - **Orders:** paid orders appear as cards with the customer's name, email, delivery address, items, and totals. One button moves each order to its next step: *Start preparing* → *Send out for delivery* → *Mark delivered*. Orders can also be cancelled, which asks for confirmation first. New orders appear live with a notification. Filters show active orders, all paid orders, orders awaiting payment, or everything.
+- **Promo codes:** create, pause, and delete discount codes, and see how often each was used. See [Promo codes](#promo-codes).
 - **Menu:** change any dish's price, or take it off the menu. Hidden dishes disappear from the storefront and the app, and orders that include them are refused. Changes apply to new orders straight away. They're saved in `data/accounts.sqlite`; the default menu in `server/catalog.js` is left unchanged.
 
 To give someone access:
@@ -279,6 +317,14 @@ in both places.
 `render.yaml` is a Render Blueprint that builds the storefront and serves it
 and the API from one free web service. To deploy, connect the repository to
 Render and create a Blueprint instance.
+
+The Blueprint also adds the custom domains `food4u.site` and `www.food4u.site`
+(`www` redirects to the main domain). To make them work, add the DNS records
+that Render shows under **Settings → Custom Domains** at the domain registrar:
+usually an `A` record for `food4u.site` pointing to Render's IP address and a
+`CNAME` record for `www` pointing to the service's `onrender.com` address.
+Render then issues a free HTTPS certificate. DNS changes can take a few minutes
+to a few hours to spread.
 
 The preview sets `APP_MODE=preview`, which **turns off customer accounts and
 PayPal checkout**. Free Render instances sleep when idle and can lose stored
@@ -392,13 +438,17 @@ proxies `/api` to it.
 | `GET /api/account/orders/events`           | Live stream (SSE) of the signed-in user's order updates               |
 | `GET /api/orders/:id`                      | One order's status, for its owner or with `?token=` (tracking token)  |
 | `GET /api/orders/:id/events`               | Live stream (SSE) of one order's status                               |
-| `POST /api/orders`                         | Place a pay-on-delivery order (name, email, phone, address, notes)    |
-| `POST /api/checkout/quote`                 | Price a cart: subtotal, delivery, tax, and total                      |
+| `POST /api/orders`                         | Place a pay-on-delivery order (name, email, phone, address, notes, optional `promoCode`) |
+| `POST /api/checkout/quote`                 | Price a cart: subtotal, discount, delivery, tax, and total. With `promoCode`, returns `promo` or `promoError` |
 | `GET /api/admin/orders`                    | Admin: orders. `view=active` (default), `paid`, `unpaid`, or `all`    |
 | `PATCH /api/admin/orders/:id`              | Admin: set `fulfillment` (`preparing`, `out_for_delivery`, …)         |
 | `GET /api/admin/events`                    | Admin: live stream (SSE) of new and updated orders                    |
 | `GET /api/admin/menu`                      | Admin: the full menu, including hidden dishes                         |
 | `PATCH /api/admin/menu/:id`                | Admin: set a dish's `price` and/or `available`                        |
+| `GET /api/admin/promos`                    | Admin: all promo codes with their use counts                          |
+| `POST /api/admin/promos`                   | Admin: create a code (`code`, `kind`, `amount`, `minSubtotal`, `maxUses`, `expiresAt`) |
+| `PATCH /api/admin/promos/:code`            | Admin: pause or resume a code with `active`                           |
+| `DELETE /api/admin/promos/:code`           | Admin: delete a code                                                  |
 | `GET /api/paypal/config`                   | Public checkout config (never includes the secret)                    |
 | `POST /api/paypal/orders`                  | Validate the cart and create a PayPal order at server-side prices     |
 | `POST /api/paypal/orders/:id/capture`      | Capture an approved order and confirm the captured amount             |
@@ -407,6 +457,8 @@ proxies `/api` to it.
 In preview mode, `/api/auth/*`, `/api/account/*`, and `/api/admin/*` are turned off.
 
 `POST /api/paypal/orders` also returns `orderId` and a one-time `trackingToken` that the client keeps to follow the order.
+
+Cart and order items are `{ id, size, quantity, extras? }`, where `extras` is a list of add-on ids from the dish's `extras` in `/api/products`. `size` is kept for compatibility and is always `M`. Orders and quotes also accept an optional `promoCode`.
 
 ## Tests and CI
 
@@ -419,11 +471,37 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, and
 
 ## Images
 
-Menu photos are in `public/assets/food/`. The sample menu has 14 dishes, each
-with its own photo. Replace the menu, descriptions, and images with the
-restaurant's real offerings before taking customer orders. The clothing photos
-in `public/assets/products/` are left over from an earlier version and are not
-used. `public/food-4-u-favicon.jpg` is the browser favicon.
+Menu photos are in `public/assets/food/`. The menu has 23 Nigerian dishes in 8 categories (rice dishes, soups & swallow, grills & suya, pepper soup, beans & breakfast, small chops & sides, drinks, and chef’s specials), each with its own photo. The banner (`banner-rice-and-stew.jpg`) is a wider crop of the White Rice, Stew & Dodo photo.
+
+The photos come from [Wikimedia Commons](https://commons.wikimedia.org/) and were cropped to 4:3 for the menu cards. Most are licensed CC BY-SA or CC BY, which allow commercial use **as long as the photographer and license are credited**. The site shows each credit under the photo in the dish's details (`imageCredit` in `server/catalog.js`). If you replace a photo, update or remove its `imageCredit`. Your own photos need no credit. Photos of the restaurant's real dishes are the better choice before taking real orders, since these show other people's cooking.
+
+| Dish | Photo by | License |
+| --- | --- | --- |
+| Party Jollof Rice & Chicken | [daSupremo](https://commons.wikimedia.org/wiki/File:Jollof_rice_with_boiled_egg_and_fried_chicken.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Nigerian Fried Rice | [Halima Waziri](https://commons.wikimedia.org/wiki/File:A_food_flask_of_Fried_rice.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Ofada Rice & Ayamase | [Bukky658](https://commons.wikimedia.org/wiki/File:Cooked_Ofada_rice_garnished_with_fried_plantain.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| White Rice, Stew & Dodo | [Solasly](https://commons.wikimedia.org/wiki/File:A_plate_of_food_for_good_health.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Pounded Yam & Egusi | [Onyenachi64](https://commons.wikimedia.org/wiki/File:Egusi_soup_with_pounded_yam_and_assorted_meats.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Amala & Abula | [Owoeye007](https://commons.wikimedia.org/wiki/File:Amala_and_Abula.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Eba & Efo Riro | [Umar A Muhammad](https://commons.wikimedia.org/wiki/File:Eba_and_efo_riro.jpg) | [CC0](https://creativecommons.org/publicdomain/zero/1.0/deed.en) |
+| Semo & Okra Soup | [Omolarabasirat](https://commons.wikimedia.org/wiki/File:Semovita_and_okro_soup.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Beef Suya | [WhisperToMe](https://commons.wikimedia.org/wiki/File:SuyavarietiesTX.JPG) | [CC0](https://creativecommons.org/publicdomain/zero/1.0/deed.en) |
+| Peppered Goat Meat (Asun) | [Omolarabasirat](https://commons.wikimedia.org/wiki/File:Peppered_goat_meat.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Goat Meat Pepper Soup | [Nancy Nwachukwu](https://commons.wikimedia.org/wiki/File:Goat_meat_pepper_soup_served_with_bread.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Catfish Pepper Soup | [Halima Waziri](https://commons.wikimedia.org/wiki/File:Catfish_pepper_soup_with_vegetables.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Ewa Agoyin & Plantain | [secretlondon123](https://commons.wikimedia.org/wiki/File:Aganyin_Beans_with_Plantain_and_Meat.jpg) | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0) |
+| Akara & Pap | [FOODIEAFRICAN](https://commons.wikimedia.org/wiki/File:Akara_na_Akamu_(Fried_Bean_cakes_and_Pap).jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Moi Moi | [Nancy Nwachukwu](https://commons.wikimedia.org/wiki/File:Fried_plantain_and_moi_moi.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Puff-Puff | [Halima Waziri](https://commons.wikimedia.org/wiki/File:Milky_Puff-puff.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Nigerian Meat Pie | [Xiinab](https://commons.wikimedia.org/wiki/File:A_meat_pie.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Chin Chin | [Kaldari](https://commons.wikimedia.org/wiki/File:Bowl_of_chin-chin.jpg) | [CC0](https://creativecommons.org/publicdomain/zero/1.0/deed.en) |
+| Dodo (Fried Plantain) | [Traorejci](https://commons.wikimedia.org/wiki/File:ALLOCO.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Zobo | [claralieu](https://commons.wikimedia.org/wiki/File:A_glass_of_hibiscus_tea_02.jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0) |
+| Chapman | [Atimukoh](https://commons.wikimedia.org/wiki/File:Fanta_Chapman.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Isi Ewu | [Aderiqueza](https://commons.wikimedia.org/wiki/File:Isi_ewu.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+| Abacha (African Salad) | [Ceslause](https://commons.wikimedia.org/wiki/File:A_plate_of_homemade_%C3%A0b%C3%A0ch%C3%A0.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) |
+
+The clothing photos in `public/assets/products/` are left over from an earlier version and are not used. `public/food-4-u-favicon.jpg` is the browser favicon.
 
 ## Data and security notes
 

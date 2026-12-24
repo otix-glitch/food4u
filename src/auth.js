@@ -1,3 +1,4 @@
+import { formatMoney } from './money.js';
 const authDialog = document.querySelector('#auth-dialog');
 const authForm = document.querySelector('#auth-form');
 const passwordResetRequestForm = document.querySelector('#password-reset-request-form');
@@ -106,12 +107,17 @@ function renderAccountOrders() {
 		const dateText = document.createElement('span');
 		dateText.textContent = Number.isNaN(date.valueOf()) ? 'Date unavailable' : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 		const amount = document.createElement('span');
-		amount.textContent = `${order.currency} ${Number(order.total).toFixed(2)}`;
+		amount.textContent = formatMoney(order.total, order.currency);
 		top.append(dateText, amount);
 		const details = document.createElement('p');
 		details.className = 'account-order-items';
 		details.textContent = Array.isArray(order.items)
-			? order.items.map((entry) => `${entry.name} × ${entry.quantity}`).join(', ')
+			? order.items.map((entry) => {
+				const extras = Array.isArray(entry.extras) && entry.extras.length
+					? ` (${entry.extras.map((extra) => extra.name).join(', ')})`
+					: '';
+				return `${entry.name}${extras} × ${entry.quantity}`;
+			}).join(', ')
 			: 'Order details unavailable.';
 		const [label, tone] = describeOrder(order);
 		const status = document.createElement('p');
@@ -145,6 +151,8 @@ function renderAccountOrders() {
 			}
 			item.append(progress, stepLabels);
 		}
+		const buttons = document.createElement('div');
+		buttons.className = 'account-order-buttons';
 		if (order.fulfillment) {
 			const track = document.createElement('button');
 			track.type = 'button';
@@ -154,8 +162,21 @@ function renderAccountOrders() {
 				authDialog.close();
 				window.dispatchEvent(new CustomEvent('food4u:track-order', { detail: { orderId: order.id } }));
 			});
-			item.append(track);
+			buttons.append(track);
 		}
+		if (Array.isArray(order.items) && order.items.length) {
+			const reorder = document.createElement('button');
+			reorder.type = 'button';
+			reorder.className = 'account-order-track';
+			reorder.textContent = 'Order again';
+			reorder.setAttribute('aria-label', `Order again: ${details.textContent}`);
+			reorder.addEventListener('click', () => {
+				authDialog.close();
+				window.dispatchEvent(new CustomEvent('food4u:reorder', { detail: { items: order.items } }));
+			});
+			buttons.append(reorder);
+		}
+		if (buttons.childElementCount) item.append(buttons);
 		return item;
 	}));
 }
@@ -322,8 +343,9 @@ function renderDemoOrders() {
 	const orders = savedOrders.length ? savedOrders : [{
 		id: 'F4U-DEMO-2048',
 		createdAt: '2026-10-12T12:00:00.000Z',
-		total: 16,
-		items: [{ name: 'Miso Ramen Bowl', size: 'M', quantity: 1 }]
+		total: 4500,
+		currency: 'NGN',
+		items: [{ name: 'Party Jollof Rice & Chicken', size: 'M', quantity: 1 }]
 	}];
 	demoOrderList.replaceChildren();
 	for (const order of orders.slice(0, 5)) {
@@ -333,7 +355,7 @@ function renderDemoOrders() {
 		const dishes = Array.isArray(order.items)
 			? order.items.map((entry) => `${entry.name} × ${entry.quantity}`).join(', ')
 			: 'Sample dishes';
-		item.textContent = `${dateLabel} · ${order.id} · $${Number(order.total).toFixed(2)} · ${dishes}`;
+		item.textContent = `${dateLabel} · ${order.id} · ${formatMoney(Number(order.total), order.currency ?? 'NGN')} · ${dishes}`;
 		demoOrderList.append(item);
 	}
 }

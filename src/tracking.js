@@ -1,3 +1,4 @@
+import { formatMoney } from './money.js';
 // Live order tracking: the illustrated tracking dialog, the floating "track your order" pill,
 // and the live connection that keeps both up to date.
 
@@ -33,6 +34,15 @@ const finalStages = new Set(['delivered', 'cancelled']);
 
 const dialog = document.querySelector('#tracking-dialog');
 const pill = document.querySelector('#track-pill');
+const whatsappLink = document.querySelector('#tracking-whatsapp');
+let whatsappNumber = null;
+fetch('/api/config')
+	.then((response) => (response.ok ? response.json() : null))
+	.then((config) => {
+		whatsappNumber = typeof config?.whatsappNumber === 'string' ? config.whatsappNumber : null;
+		if (current.order) renderWhatsapp(current.order);
+	})
+	.catch(() => { /* Without the shop's number the WhatsApp button stays hidden. */ });
 const scene = document.querySelector('#tracking-scene');
 const liveStatus = document.querySelector('#tracking-live');
 const current = { ref: null, order: null, events: null, stage: '' };
@@ -138,13 +148,7 @@ const scenes = {
 /* ---------- Helpers ---------- */
 
 const shortId = (id) => id.slice(0, 6).toUpperCase();
-const money = (amount, currency) => {
-	try {
-		return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount);
-	} catch {
-		return `${currency} ${Number(amount).toFixed(2)}`;
-	}
-};
+const money = (amount, currency) => formatMoney(amount, currency);
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const stageOf = (order) => (['refunded', 'reversed'].includes(order.status) ? 'cancelled' : order.fulfillment || 'received');
 const isFinal = (order) => finalStages.has(stageOf(order));
@@ -224,8 +228,14 @@ function renderSteps(order) {
 
 function renderSummary(order) {
 	const container = document.querySelector('#tracking-summary');
-	const rows = order.items.map((item) => [`${item.quantity} × ${item.name}`, money(item.unitPrice * item.quantity, order.currency)]);
+	const rows = order.items.map((item) => {
+		const extras = Array.isArray(item.extras) && item.extras.length
+			? ` (${item.extras.map((extra) => extra.name).join(', ')})`
+			: '';
+		return [`${item.quantity} × ${item.name}${extras}`, money(item.unitPrice * item.quantity, order.currency)];
+	});
 	rows.push(['Subtotal', money(order.subtotal, order.currency)]);
+	if (order.discount) rows.push([`Promo ${order.promoCode ?? ''}`.trim(), `-${money(order.discount, order.currency)}`]);
 	if (order.deliveryFee) rows.push(['Delivery', money(order.deliveryFee, order.currency)]);
 	if (order.tax) rows.push(['Tax', money(order.tax, order.currency)]);
 	container.replaceChildren(...rows.map(([label, value]) => {
@@ -269,8 +279,42 @@ function render(order) {
 	document.querySelector('#tracking-eta').textContent = etaText(order);
 	renderSteps(order);
 	renderSummary(order);
+	renderWhatsapp(order);
 	renderLiveStatus();
 	renderPill();
+}
+
+function savedDelivery() {
+	try {
+		const saved = JSON.parse(localStorage.getItem('food4u-delivery-details-v1') ?? 'null');
+		return saved && typeof saved === 'object' ? saved : {};
+	} catch {
+		return {};
+	}
+}
+
+// A wa.me link opens WhatsApp with the order written out; the customer checks it and presses send.
+function renderWhatsapp(order) {
+	if (!whatsappNumber || stageOf(order) === 'cancelled') {
+		whatsappLink.hidden = true;
+		whatsappLink.removeAttribute('href');
+		return;
+	}
+	const lines = [`Hi Food 4 U! I just placed order #${shortId(order.id)}.`, ''];
+	for (const item of order.items) {
+		const extras = Array.isArray(item.extras) && item.extras.length
+			? ` (${item.extras.map((extra) => extra.name).join(', ')})`
+			: '';
+		lines.push(`${item.quantity} × ${item.name}${extras}`);
+	}
+	if (order.promoCode) lines.push(`Promo: ${order.promoCode}`);
+	lines.push('', `Total: ${money(order.total, order.currency)}${order.paymentMethod === 'cash' ? ' (pay on delivery)' : ' (paid online)'}`);
+	const delivery = savedDelivery();
+	const details = [['Name', delivery.name], ['Phone', delivery.phone], ['Address', delivery.address]]
+		.filter(([, value]) => typeof value === 'string' && value.trim());
+	if (details.length) lines.push('', ...details.map(([label, value]) => `${label}: ${value.trim()}`));
+	whatsappLink.href = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(lines.join('\n'))}`;
+	whatsappLink.hidden = false;
 }
 
 function renderLiveStatus() {

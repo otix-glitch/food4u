@@ -155,6 +155,20 @@
 		.switch input:checked + .switch-track::after { transform: translateX(16px); }
 		.switch input:focus-visible + .switch-track { outline: 2px solid var(--primary); outline-offset: 2px; }
 		.row-status { min-width: 70px; color: var(--muted); font-size: 12px; }
+		.items .extras { display: block; color: var(--muted); font-size: 12px; }
+		.totals .discount { color: var(--ok); }
+		.promo-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-items: end; margin-bottom: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+		.promo-form .field { display: grid; gap: 5px; }
+		.promo-form label { font-size: 12px; font-weight: 600; }
+		.promo-form label span { color: var(--muted); font-weight: 500; }
+		.promo-form input, .promo-form select { width: 100%; min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+		.promo-form input:focus, .promo-form select:focus { border-color: var(--primary); outline: 0; }
+		#promo-code { text-transform: uppercase; }
+		#promo-code::placeholder { text-transform: none; }
+		.promo-form .error { grid-column: 1 / -1; margin: 0; }
+		.promo-form .error:empty { display: none; }
+		.promo-code { font-family: var(--display); font-weight: 700; letter-spacing: .02em; }
+		.promo-note { display: block; color: var(--muted); font-size: 12px; }
 		.row-status[data-error="true"] { color: var(--danger); }
 		.toast { position: fixed; right: 18px; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 20; max-width: min(360px, calc(100vw - 36px)); padding: 12px 16px; border-radius: 12px; background: var(--ink); color: var(--paper); font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s, transform .2s; }
 		.toast.is-visible { opacity: 1; transform: none; }
@@ -175,6 +189,7 @@
 		<nav class="tabs" role="tablist" aria-label="Dashboard sections" hidden id="tabs">
 			<button type="button" role="tab" id="tab-orders" aria-controls="panel-orders" aria-selected="true">Orders</button>
 			<button type="button" role="tab" id="tab-menu" aria-controls="panel-menu" aria-selected="false">Menu</button>
+			<button type="button" role="tab" id="tab-promos" aria-controls="panel-promos" aria-selected="false">Promo codes</button>
 		</nav>
 		<div class="header-end">
 			<span class="live" id="live-status" data-state="off" role="status">Connecting…</span>
@@ -217,6 +232,27 @@
 				<table>
 					<thead><tr><th scope="col">Dish</th><th scope="col">Price</th><th scope="col">On the menu</th><th scope="col"><span class="visually-hidden">Save</span></th></tr></thead>
 					<tbody id="menu-rows"></tbody>
+				</table>
+			</div>
+		</section>
+		<section id="panel-promos" role="tabpanel" aria-labelledby="tab-promos" hidden>
+			<div class="toolbar">
+				<div><h1>Promo codes</h1><p>Customers type a code at checkout. Discounts come off the food subtotal; tax is still charged on menu prices.</p></div>
+			</div>
+			<form class="promo-form" id="promo-form">
+				<div class="field"><label for="promo-code">Code</label><input id="promo-code" name="code" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_\-]{3,20}" placeholder="WELCOME10" autocomplete="off" spellcheck="false"></div>
+				<div class="field"><label for="promo-kind">Discount</label><select id="promo-kind" name="kind"><option value="percent">Percent off</option><option value="fixed">Amount off</option><option value="free_delivery">Free delivery</option></select></div>
+				<div class="field" id="promo-amount-field"><label for="promo-amount" id="promo-amount-label">Percent</label><input id="promo-amount" name="amount" type="number" inputmode="decimal" min="1" max="100" step="1" value="10" required></div>
+				<div class="field"><label for="promo-min">Minimum order <span>(optional)</span></label><input id="promo-min" name="minSubtotal" type="number" inputmode="decimal" min="0" max="10000000" step="0.01" placeholder="0.00"></div>
+				<div class="field"><label for="promo-max">Use limit <span>(optional)</span></label><input id="promo-max" name="maxUses" type="number" inputmode="numeric" min="1" step="1" placeholder="No limit"></div>
+				<div class="field"><label for="promo-expires">Last day <span>(optional)</span></label><input id="promo-expires" name="expires" type="date"></div>
+				<div class="field submit"><button class="button" type="submit">Create code</button></div>
+				<p class="error" id="promo-form-error" role="status"></p>
+			</form>
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th scope="col">Code</th><th scope="col">Discount</th><th scope="col">Used</th><th scope="col">Expires</th><th scope="col">Active</th><th scope="col"><span class="visually-hidden">Delete</span></th></tr></thead>
+					<tbody id="promo-rows"></tbody>
 				</table>
 			</div>
 		</section>

@@ -26,11 +26,15 @@ const previewWebApiPaths = new Set(['/api/products', '/api/paypal/config']);
 const sessionLifetimeSeconds = 60 * 60 * 24 * 7;
 const passwordResetLifetimeMilliseconds = 15 * 60 * 1000;
 const minimumPasswordLength = 12;
-const menuCategories = ['burgers', 'pizza', 'bowls', 'salads', 'sides', 'desserts', 'drinks', 'specials'];
+const menuCategories = [...new Set(products.map((product) => product.category))];
 const fulfillmentStatuses = ['received', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'];
 const finalFulfillmentStatuses = new Set(['delivered', 'cancelled']);
 const paidOrderStatuses = new Set(['completed', 'partially_refunded']);
 const maxEventStreams = 1000;
+// Large enough for naira prices (a ₦10,000,000 cap), still a guard against typos.
+const maxMoneyAmount = 10_000_000;
+// Currencies PayPal accepts. Naira (NGN) is not one, so a naira store takes pay on delivery only.
+const paypalCurrencies = new Set(['AUD', 'BRL', 'CAD', 'CNY', 'CZK', 'DKK', 'EUR', 'HKD', 'HUF', 'ILS', 'JPY', 'MYR', 'MXN', 'TWD', 'NZD', 'NOK', 'PHP', 'PLN', 'GBP', 'SGD', 'SEK', 'CHF', 'THB', 'USD']);
 const eventStreamLifetimeMilliseconds = 15 * 60 * 1000;
 const eventStreamHeartbeatMilliseconds = 25 * 1000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -111,11 +115,31 @@ async function serveStaticFile(request, response, staticDirectory, pathname) {
 	return true;
 }
 
+// Returns the chosen add-ons for a dish, sorted by id so the same choice always makes the same
+// cart line. A missing list means no add-ons.
+function normalizeExtras(product, rawExtras) {
+	if (rawExtras === undefined || rawExtras === null) return [];
+	if (!Array.isArray(rawExtras) || rawExtras.length > 10) {
+		throw new ApiError(400, 'Add-ons must be a list of at most 10 choices.');
+	}
+	const ids = new Set(rawExtras.map(String));
+	if (ids.size !== rawExtras.length) throw new ApiError(400, 'An add-on was chosen more than once.');
+	const extras = [...ids].sort().map((id) => {
+		const extra = (product.extras ?? []).find((entry) => entry.id === id);
+		if (!extra) throw new ApiError(400, `${product.name} does not offer that add-on.`);
+		return extra;
+	});
+	return extras;
+}
+
+const cartLineKey = (productId, size, extras) => `${productId}:${size}:${extras.map((extra) => extra.id).join(',')}`;
+const maxCartLines = 100;
+
 function validateAccountData(payload) {
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new ApiError(400, 'Account data is required.');
 	}
-	if (!Array.isArray(payload.cart) || payload.cart.length > products.length * validSizes.size) {
+	if (!Array.isArray(payload.cart) || payload.cart.length > maxCartLines) {
 		throw new ApiError(400, 'Cart data must be an array with a valid number of items.');
 	}
 	if (!Array.isArray(payload.favorites) || payload.favorites.length > products.length) {
@@ -133,9 +157,15 @@ function validateAccountData(payload) {
 		if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > maxQuantity) {
 			throw new ApiError(400, `Item quantity must be between 1 and ${maxQuantity}.`);
 		}
-		const key = `${product.id}:${item.size}`;
+		const extras = normalizeExtras(product, item.extras);
+		const key = cartLineKey(product.id, item.size, extras);
 		if (cartItems.has(key)) throw new ApiError(400, 'The cart contains duplicate items.');
-		cartItems.set(key, { id: product.id, size: item.size, quantity: item.quantity });
+		cartItems.set(key, {
+			id: product.id,
+			size: item.size,
+			quantity: item.quantity,
+			...(extras.length ? { extras: extras.map((extra) => extra.id) } : {})
+		});
 	}
 
 	const favorites = new Set();
@@ -164,8 +194,8 @@ function toCents(amount) {
 function parseMoneySetting(name, value) {
 	if (value === undefined || String(value).trim() === '') return 0;
 	const amount = Number(value);
-	if (!Number.isFinite(amount) || amount < 0 || amount > 1000) {
-		throw new Error(`${name} must be a number between 0 and 1000.`);
+	if (!Number.isFinite(amount) || amount < 0 || amount > maxMoneyAmount) {
+		throw new Error(`${name} must be a number between 0 and ${maxMoneyAmount.toLocaleString('en')}.`);
 	}
 	return toCents(amount);
 }
@@ -179,11 +209,39 @@ function parseTaxRate(value) {
 	return rate;
 }
 
-// Prices every line from the current menu and adds delivery and tax. All arithmetic is in
-// cents. Tax is rounded per unit so the PayPal item breakdown adds up to exactly the tax total.
-function priceItems(rawItems, menu, pricing) {
-	if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 100) {
-		throw new ApiError(400, 'An order must contain between 1 and 100 items.');
+// A promo code problem. The quote endpoint reports it next to the totals instead of failing.
+class PromoError extends ApiError {
+	constructor(message) {
+		super(400, message);
+	}
+}
+
+const promoKinds = new Set(['percent', 'fixed', 'free_delivery']);
+const promoCodePattern = /^[A-Z0-9_-]{3,20}$/;
+const normalizePromoCode = (value) => typeof value === 'string' ? value.trim().toUpperCase() : '';
+
+function describePromo(promo, currency) {
+	if (promo.kind === 'percent') return `${promo.amount}% off`;
+	if (promo.kind === 'fixed') return `${formatMoney(promo.amount / 100, currency)} off`;
+	return 'Free delivery';
+}
+
+// Throws a PromoError when the code cannot be used on an order with this subtotal right now.
+function checkPromo(promo, subtotalCents, currency, now = new Date()) {
+	if (!promo || !promo.active) throw new PromoError('That promo code isn’t valid.');
+	if (promo.expiresAt && promo.expiresAt <= now.toISOString()) throw new PromoError('That promo code has expired.');
+	if (promo.maxUses !== null && promo.uses >= promo.maxUses) throw new PromoError('That promo code has been fully used.');
+	if (subtotalCents < promo.minSubtotalCents) {
+		throw new PromoError(`Spend at least ${formatMoney(promo.minSubtotalCents / 100, currency)} to use ${promo.code}.`);
+	}
+}
+
+// Prices every line from the current menu, applies a promo code, and adds delivery and tax.
+// All arithmetic is in cents. Tax is rounded per unit and charged on menu prices before any
+// discount, so the PayPal item breakdown adds up to exactly the tax total.
+function priceItems(rawItems, menu, pricing, promo = null) {
+	if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > maxCartLines) {
+		throw new ApiError(400, `An order must contain between 1 and ${maxCartLines} items.`);
 	}
 	const normalizedItems = new Map();
 	for (const item of rawItems) {
@@ -198,15 +256,17 @@ function priceItems(rawItems, menu, pricing) {
 			throw new ApiError(400, `Item quantity must be between 1 and ${maxQuantity}.`);
 		}
 
-		const key = `${product.id}:${item.size}`;
+		const extras = normalizeExtras(product, item.extras);
+		const key = cartLineKey(product.id, item.size, extras);
 		const previous = normalizedItems.get(key);
 		const quantity = (previous?.quantity ?? 0) + item.quantity;
 		if (quantity > maxQuantity) throw new ApiError(400, `Combined item quantity cannot exceed ${maxQuantity}.`);
-		const unitCents = toCents(product.price);
+		const unitCents = toCents(product.price) + extras.reduce((sum, extra) => sum + toCents(extra.price), 0);
 		normalizedItems.set(key, {
 			productId: product.id,
 			name: product.name,
 			size: item.size,
+			extras: extras.map(({ id, name, price }) => ({ id, name, price })),
 			quantity,
 			unitPrice: unitCents / 100,
 			unitTax: Math.round(unitCents * pricing.taxRate / 100) / 100
@@ -216,18 +276,36 @@ function priceItems(rawItems, menu, pricing) {
 	const items = [...normalizedItems.values()];
 	const subtotalCents = items.reduce((sum, item) => sum + toCents(item.unitPrice) * item.quantity, 0);
 	const taxCents = items.reduce((sum, item) => sum + toCents(item.unitTax) * item.quantity, 0);
-	const freeDelivery = pricing.freeDeliveryThresholdCents > 0 && subtotalCents >= pricing.freeDeliveryThresholdCents;
+	let discountCents = 0;
+	let promoFreeDelivery = false;
+	if (promo) {
+		checkPromo(promo, subtotalCents, pricing.currency);
+		if (promo.kind === 'percent') discountCents = Math.round(subtotalCents * promo.amount / 100);
+		if (promo.kind === 'fixed') discountCents = Math.min(promo.amount, subtotalCents);
+		if (promo.kind === 'free_delivery') promoFreeDelivery = true;
+	}
+	const discountedSubtotalCents = subtotalCents - discountCents;
+	const freeDelivery = promoFreeDelivery
+		|| (pricing.freeDeliveryThresholdCents > 0 && discountedSubtotalCents >= pricing.freeDeliveryThresholdCents);
 	const deliveryFeeCents = freeDelivery ? 0 : pricing.deliveryFeeCents;
 	return {
 		items,
 		subtotal: subtotalCents / 100,
+		discount: discountCents / 100,
+		promoCode: promo?.code ?? null,
 		deliveryFee: deliveryFeeCents / 100,
 		tax: taxCents / 100,
-		total: (subtotalCents + deliveryFeeCents + taxCents) / 100
+		total: (discountedSubtotalCents + deliveryFeeCents + taxCents) / 100
 	};
 }
 
-function validateOrder(payload, menu, pricing) {
+// "Party Jollof Rice & Chicken (Extra dodo, Less pepper)"
+function itemLabel(item) {
+	const extras = Array.isArray(item.extras) ? item.extras : [];
+	return extras.length ? `${item.name} (${extras.map((extra) => extra.name).join(', ')})` : item.name;
+}
+
+function validateOrder(payload, menu, pricing, findPromo) {
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new ApiError(400, 'Order details are required.');
 	}
@@ -242,9 +320,12 @@ function validateOrder(payload, menu, pricing) {
 	if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
 		throw new ApiError(400, 'A valid email address is required.');
 	}
+	const promoCode = normalizePromoCode(payload.promoCode);
+	const promo = promoCode ? findPromo(promoCode) : null;
+	if (promoCode && !promo) throw new PromoError('That promo code isn’t valid.');
 	return {
 		customer: { name, email },
-		...priceItems(payload.items, menu, pricing)
+		...priceItems(payload.items, menu, pricing, promo)
 	};
 }
 
@@ -299,14 +380,15 @@ function validateDeliveryDetails(customer) {
 const shortOrderId = (id) => id.slice(0, 6).toUpperCase();
 
 function formatMoney(amount, currency) {
-	return `${currency} ${Number(amount).toFixed(2)}`;
+	return `${currency} ${Number(amount).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function orderSummaryLines(order) {
 	return [
-		...order.items.map((item) => `  ${item.quantity} × ${item.name} — ${formatMoney(item.unitPrice * item.quantity, order.currency)}`),
+		...order.items.map((item) => `  ${item.quantity} × ${itemLabel(item)} — ${formatMoney(item.unitPrice * item.quantity, order.currency)}`),
 		'',
 		`  Subtotal: ${formatMoney(order.subtotal ?? order.total, order.currency)}`,
+		...(order.promoCode ? [`  Promo ${order.promoCode}: ${order.discount ? `-${formatMoney(order.discount, order.currency)}` : 'free delivery'}`] : []),
 		...(order.deliveryFee ? [`  Delivery: ${formatMoney(order.deliveryFee, order.currency)}`] : []),
 		...(order.tax ? [`  Tax: ${formatMoney(order.tax, order.currency)}`] : []),
 		`  Total: ${formatMoney(order.total, order.currency)}`,
@@ -332,6 +414,8 @@ function customerOrderView(order) {
 		fulfillmentHistory: Array.isArray(order.fulfillmentHistory) ? order.fulfillmentHistory : [],
 		currency: order.currency,
 		subtotal: order.subtotal ?? order.total,
+		discount: order.discount ?? 0,
+		promoCode: order.promoCode ?? null,
 		deliveryFee: order.deliveryFee ?? 0,
 		tax: order.tax ?? 0,
 		total: order.total,
@@ -339,6 +423,7 @@ function customerOrderView(order) {
 			productId: item.productId,
 			name: item.name,
 			size: item.size,
+			extras: Array.isArray(item.extras) ? item.extras : [],
 			quantity: item.quantity,
 			unitPrice: item.unitPrice
 		}))
@@ -419,6 +504,10 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		freeDeliveryThresholdCents: parseMoneySetting('FREE_DELIVERY_THRESHOLD', env.FREE_DELIVERY_THRESHOLD),
 		taxRate: parseTaxRate(env.TAX_RATE)
 	};
+	const whatsappNumber = (env.WHATSAPP_NUMBER ?? '').replace(/[\s()+.-]/g, '');
+	if (whatsappNumber && !/^[1-9]\d{7,14}$/.test(whatsappNumber)) {
+		throw new Error('WHATSAPP_NUMBER must be a phone number in international format, such as +2348012345678.');
+	}
 	mkdirSync(dirname(databaseFile), { recursive: true });
 	const databaseFileDescriptor = openSync(databaseFile, 'a', 0o600);
 	closeSync(databaseFileDescriptor);
@@ -441,7 +530,47 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			updated_at TEXT
 		)
 	`);
+	accountDatabase.exec(`
+		CREATE TABLE IF NOT EXISTS promo_codes (
+			code TEXT PRIMARY KEY,
+			kind TEXT NOT NULL,
+			amount INTEGER NOT NULL DEFAULT 0,
+			min_subtotal_cents INTEGER NOT NULL DEFAULT 0,
+			max_uses INTEGER,
+			uses INTEGER NOT NULL DEFAULT 0,
+			expires_at TEXT,
+			active INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL
+		)
+	`);
 	chmodSync(databaseFile, 0o600);
+	// Promo amounts are a whole percentage for percent codes and cents for fixed codes.
+	const promoFromRow = (row) => row ? {
+		code: row.code,
+		kind: row.kind,
+		amount: row.amount,
+		minSubtotalCents: row.min_subtotal_cents,
+		maxUses: row.max_uses,
+		uses: row.uses,
+		expiresAt: row.expires_at,
+		active: row.active === 1,
+		createdAt: row.created_at
+	} : null;
+	const getPromoStatement = accountDatabase.prepare('SELECT * FROM promo_codes WHERE code = ?');
+	const listPromosStatement = accountDatabase.prepare('SELECT * FROM promo_codes ORDER BY created_at DESC');
+	const createPromoStatement = accountDatabase.prepare(`
+		INSERT OR IGNORE INTO promo_codes (code, kind, amount, min_subtotal_cents, max_uses, expires_at, active, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+	`);
+	const setPromoActiveStatement = accountDatabase.prepare('UPDATE promo_codes SET active = ? WHERE code = ?');
+	const deletePromoStatement = accountDatabase.prepare('DELETE FROM promo_codes WHERE code = ?');
+	// Claims one use only while the code still has one left, so two last-minute orders can't both win.
+	const claimPromoUseStatement = accountDatabase.prepare(`
+		UPDATE promo_codes SET uses = uses + 1
+		WHERE code = ? AND active = 1 AND (max_uses IS NULL OR uses < max_uses)
+	`);
+	const countPromoUseStatement = accountDatabase.prepare('UPDATE promo_codes SET uses = uses + 1 WHERE code = ?');
+	const findPromo = (code) => promoFromRow(getPromoStatement.get(code));
 	const listMenuOverridesStatement = accountDatabase.prepare(
 		'SELECT product_id, price_cents, available FROM menu_overrides'
 	);
@@ -494,18 +623,78 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	const paypalClientId = env.PAYPAL_CLIENT_ID?.trim() ?? '';
 	const paypalClientSecret = env.PAYPAL_CLIENT_SECRET?.trim() ?? '';
 	const paypalEnvironment = env.PAYPAL_ENV?.trim() || 'sandbox';
-	const paypalCurrency = env.PAYPAL_CURRENCY?.trim().toUpperCase() || 'USD';
+	// The shop's currency. PAYPAL_CURRENCY is the older name for the same setting.
+	const paypalCurrency = (env.CURRENCY?.trim() || env.PAYPAL_CURRENCY?.trim() || 'NGN').toUpperCase();
 	const paypalWebhookId = env.PAYPAL_WEBHOOK_ID?.trim() ?? '';
 	if (!['sandbox', 'live'].includes(paypalEnvironment)) {
 		throw new Error('PAYPAL_ENV must be either sandbox or live.');
 	}
 	if (!/^[A-Z]{3}$/.test(paypalCurrency)) {
-		throw new Error('PAYPAL_CURRENCY must be a three-letter currency code.');
+		throw new Error('CURRENCY must be a three-letter currency code, such as NGN.');
+	}
+	pricing.currency = paypalCurrency;
+	const adminPromoView = (promo) => ({
+		code: promo.code,
+		kind: promo.kind,
+		amount: promo.kind === 'fixed' ? promo.amount / 100 : promo.amount,
+		description: describePromo(promo, paypalCurrency),
+		minSubtotal: promo.minSubtotalCents / 100,
+		maxUses: promo.maxUses,
+		uses: promo.uses,
+		expiresAt: promo.expiresAt,
+		active: promo.active,
+		createdAt: promo.createdAt
+	});
+
+	function validatePromoInput(payload) {
+		if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+			throw new ApiError(400, 'Promo code details are required.');
+		}
+		const code = normalizePromoCode(payload.code);
+		if (!promoCodePattern.test(code)) {
+			throw new ApiError(400, 'Codes are 3 to 20 letters, numbers, dashes or underscores.');
+		}
+		if (!promoKinds.has(payload.kind)) throw new ApiError(400, 'Choose percent, fixed, or free_delivery.');
+		let amount = 0;
+		if (payload.kind === 'percent') {
+			if (!Number.isInteger(payload.amount) || payload.amount < 1 || payload.amount > 100) {
+				throw new ApiError(400, 'A percent discount must be a whole number from 1 to 100.');
+			}
+			amount = payload.amount;
+		}
+		if (payload.kind === 'fixed') {
+			const value = payload.amount;
+			if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value > maxMoneyAmount
+				|| Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) {
+				throw new ApiError(400, `A fixed discount must be between 0.01 and ${maxMoneyAmount.toLocaleString('en')} with at most two decimals.`);
+			}
+			amount = toCents(value);
+		}
+		const minSubtotal = payload.minSubtotal ?? 0;
+		if (typeof minSubtotal !== 'number' || !Number.isFinite(minSubtotal) || minSubtotal < 0 || minSubtotal > maxMoneyAmount) {
+			throw new ApiError(400, `The minimum order must be between 0 and ${maxMoneyAmount.toLocaleString('en')}.`);
+		}
+		const maxUses = payload.maxUses ?? null;
+		if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 1_000_000)) {
+			throw new ApiError(400, 'The use limit must be a whole number of at least 1, or empty for no limit.');
+		}
+		let expiresAt = null;
+		if (payload.expiresAt !== undefined && payload.expiresAt !== null && payload.expiresAt !== '') {
+			const time = typeof payload.expiresAt === 'string' ? new Date(payload.expiresAt) : new Date(NaN);
+			if (Number.isNaN(time.valueOf())) throw new ApiError(400, 'The expiry must be a valid date and time.');
+			if (time <= new Date()) throw new ApiError(400, 'The expiry must be in the future.');
+			expiresAt = time.toISOString();
+		}
+		return { code, kind: payload.kind, amount, minSubtotalCents: toCents(minSubtotal), maxUses, expiresAt };
 	}
 	const paypalApiUrl = paypalEnvironment === 'live'
 		? 'https://api-m.paypal.com'
 		: 'https://api-m.sandbox.paypal.com';
-	const paypalEnabled = env.APP_MODE !== 'preview' && Boolean(paypalClientId && paypalClientSecret);
+	const paypalEnabled = env.APP_MODE !== 'preview' && Boolean(paypalClientId && paypalClientSecret)
+		&& paypalCurrencies.has(paypalCurrency);
+	if (paypalClientId && !paypalCurrencies.has(paypalCurrency)) {
+		console.warn(`PayPal is turned off: it does not accept ${paypalCurrency}. Customers can still pay on delivery.`);
+	}
 	const publicPricing = {
 		currency: paypalCurrency,
 		deliveryFee: pricing.deliveryFeeCents / 100,
@@ -1180,7 +1369,8 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					pricing: publicPricing,
 					payOnDelivery: payOnDeliveryEnabled,
 					deliveryEtaMinutes,
-					orderEmails: orderEmailEnabled()
+					orderEmails: orderEmailEnabled(),
+					whatsappNumber: whatsappNumber || null
 				});
 				return;
 			}
@@ -1639,9 +1829,9 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				let priceCents = toCents(current.price);
 				if ('price' in payload) {
 					const price = payload.price;
-					if (typeof price !== 'number' || !Number.isFinite(price) || price < 0.5 || price > 1000
+					if (typeof price !== 'number' || !Number.isFinite(price) || price < 0.5 || price > maxMoneyAmount
 						|| Math.abs(price * 100 - Math.round(price * 100)) > 1e-6) {
-						throw new ApiError(400, 'Price must be between 0.50 and 1000.00 with at most two decimals.');
+						throw new ApiError(400, `Price must be between 0.50 and ${maxMoneyAmount.toLocaleString('en')} with at most two decimals.`);
 					}
 					priceCents = toCents(price);
 				}
@@ -1654,13 +1844,50 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				sendJson(response, 200, { product: getMenu().find((product) => product.id === current.id) });
 				return;
 			}
+			if (request.method === 'GET' && url.pathname === '/api/admin/promos') {
+				await requireAdmin(request);
+				sendJson(response, 200, { promos: listPromosStatement.all().map((row) => adminPromoView(promoFromRow(row))), currency: paypalCurrency });
+				return;
+			}
+			if (request.method === 'POST' && url.pathname === '/api/admin/promos') {
+				validateSameOrigin(request);
+				await requireAdmin(request);
+				const promo = validatePromoInput(await readJson(request));
+				const created = createPromoStatement.run(
+					promo.code, promo.kind, promo.amount, promo.minSubtotalCents, promo.maxUses, promo.expiresAt, new Date().toISOString()
+				);
+				if (created.changes === 0) throw new ApiError(409, `The code ${promo.code} already exists.`);
+				sendJson(response, 201, { promo: adminPromoView(findPromo(promo.code)) });
+				return;
+			}
+			const adminPromoMatch = url.pathname.match(/^\/api\/admin\/promos\/([^/]+)$/);
+			if (adminPromoMatch && ['PATCH', 'DELETE'].includes(request.method)) {
+				validateSameOrigin(request);
+				await requireAdmin(request);
+				let code;
+				try { code = normalizePromoCode(decodeURIComponent(adminPromoMatch[1])); } catch { code = ''; }
+				if (!findPromo(code)) throw new ApiError(404, 'Promo code not found.');
+				if (request.method === 'DELETE') {
+					deletePromoStatement.run(code);
+					sendJson(response, 200, { deleted: code });
+					return;
+				}
+				const payload = await readJson(request);
+				if (typeof payload?.active !== 'boolean') throw new ApiError(400, 'Send active: true or false.');
+				setPromoActiveStatement.run(payload.active ? 1 : 0, code);
+				sendJson(response, 200, { promo: adminPromoView(findPromo(code)) });
+				return;
+			}
 			if (request.method === 'POST' && url.pathname === '/api/orders') {
 				if (!payOnDeliveryEnabled) throw new ApiError(503, 'Pay on delivery is not available on this server.');
 				validateSameOrigin(request);
 				enforceRateLimit(orderRateLimits, request, response, 5, 'Too many orders from this connection. Please wait a few minutes and try again.');
 				const payload = await readJson(request);
-				const validated = validateOrder(payload, getMenu(), pricing);
+				const validated = validateOrder(payload, getMenu(), pricing, findPromo);
 				const delivery = validateDeliveryDetails(payload.customer);
+				if (validated.promoCode && claimPromoUseStatement.run(validated.promoCode).changes === 0) {
+					throw new PromoError('That promo code has just been used up.');
+				}
 				const user = hasSessionCredentials(request) ? (await getAuthenticatedUser(request)).user : null;
 				const trackingToken = randomBytes(32).toString('base64url');
 				const now = new Date().toISOString();
@@ -1688,10 +1915,25 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			}
 			if (request.method === 'POST' && url.pathname === '/api/checkout/quote') {
 				const payload = await readJson(request);
-				const quote = priceItems(payload?.items, getMenu(), pricing);
+				const promoCode = normalizePromoCode(payload?.promoCode);
+				let quote;
+				let promoError = '';
+				try {
+					const promo = promoCode ? findPromo(promoCode) : null;
+					if (promoCode && !promo) throw new PromoError('That promo code isn’t valid.');
+					quote = priceItems(payload?.items, getMenu(), pricing, promo);
+				} catch (error) {
+					if (!(error instanceof PromoError)) throw error;
+					promoError = error.message;
+					quote = priceItems(payload?.items, getMenu(), pricing);
+				}
+				const appliedPromo = quote.promoCode ? findPromo(quote.promoCode) : null;
 				sendJson(response, 200, {
 					currency: paypalCurrency,
 					subtotal: quote.subtotal,
+					discount: quote.discount,
+					promo: appliedPromo ? { code: appliedPromo.code, description: describePromo(appliedPromo, paypalCurrency) } : null,
+					...(promoError ? { promoError } : {}),
 					deliveryFee: quote.deliveryFee,
 					tax: quote.tax,
 					total: quote.total,
@@ -1725,7 +1967,10 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			}
 			if (request.method === 'POST' && url.pathname === '/api/paypal/orders') {
 				if (!paypalEnabled) throw new ApiError(503, 'PayPal checkout is not configured.');
-				const validated = validateOrder(await readJson(request), getMenu(), pricing);
+				const validated = validateOrder(await readJson(request), getMenu(), pricing, findPromo);
+				if (validated.total < 0.01) {
+					throw new ApiError(400, 'PayPal can’t take a free order. Choose pay on delivery instead.');
+				}
 				const user = hasSessionCredentials(request)
 					? (await getAuthenticatedUser(request)).user
 					: null;
@@ -1751,8 +1996,8 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 							reference_id: order.id,
 							custom_id: order.id,
 							items: order.items.map((item) => ({
-								name: item.name.slice(0, 127),
-								sku: `${item.productId}-${item.size}`,
+								name: itemLabel(item).slice(0, 127),
+								sku: [item.productId, item.size, ...item.extras.map((extra) => extra.id)].join('-').slice(0, 127),
 								quantity: String(item.quantity),
 								unit_amount: money(item.unitPrice),
 								...(order.tax > 0 ? { tax: money(item.unitTax) } : {}),
@@ -1764,7 +2009,8 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 								breakdown: {
 									item_total: money(order.subtotal),
 									...(order.deliveryFee > 0 ? { shipping: money(order.deliveryFee) } : {}),
-									...(order.tax > 0 ? { tax_total: money(order.tax) } : {})
+									...(order.tax > 0 ? { tax_total: money(order.tax) } : {}),
+									...(order.discount > 0 ? { discount: money(order.discount) } : {})
 								}
 							}
 						}],
@@ -1831,6 +2077,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					return { value: current };
 				});
 				broadcastOrder(updatedOrder);
+				if (becamePaid && updatedOrder.promoCode) countPromoUseStatement.run(updatedOrder.promoCode);
 				if (becamePaid) emailNewOrder(updatedOrder, request, '');
 				sendJson(response, 200, {
 					status: updatedOrder.status,
@@ -1898,6 +2145,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 						console.error(`Verified PayPal webhook refers to an unknown order ${paypalOrderId}.`);
 					}
 					if (updatedOrder && webhookChanged) broadcastOrder(updatedOrder);
+					if (updatedOrder && webhookBecamePaid && updatedOrder.promoCode) countPromoUseStatement.run(updatedOrder.promoCode);
 					if (updatedOrder && webhookBecamePaid) emailNewOrder(updatedOrder, null, '');
 				}
 				sendJson(response, 200, { received: true });

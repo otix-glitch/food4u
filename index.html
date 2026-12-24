@@ -488,7 +488,7 @@
 		.promo-banner { min-height: 38px; background: var(--food-green-dark); color: #fff; letter-spacing: .035em; }
 		.promo-banner button { border-radius: 999px; }
 		.shop-spotlight { display: grid; max-width: 1380px; grid-template-columns: 1fr; gap: 18px; margin: 30px auto 0; padding: 0 5%; }
-		.spotlight-copy { position: relative; min-height: 330px; overflow: hidden; padding: clamp(30px, 5vw, 64px); border-radius: 24px; background: linear-gradient(90deg, rgba(20,49,35,.96) 0%, rgba(20,49,35,.86) 42%, rgba(20,49,35,.18) 100%), url('/assets/food/chef-special.jpg') right 48% / cover; box-shadow: var(--food-shadow); }
+		.spotlight-copy { position: relative; min-height: 330px; overflow: hidden; padding: clamp(30px, 5vw, 64px); border-radius: 24px; background: linear-gradient(90deg, rgba(20,49,35,.96) 0%, rgba(20,49,35,.86) 42%, rgba(20,49,35,.18) 100%), url('/assets/food/banner-rice-and-stew.jpg') right 48% / cover; box-shadow: var(--food-shadow); }
 		.spotlight-copy .eyebrow { color: #d3e2d7; }
 		.spotlight-copy .eyebrow::before { background: #f7a878; }
 		.spotlight-copy h2 { max-width: 570px; margin: 19px 0 12px; font-size: clamp(38px, 5.2vw, 66px); letter-spacing: -.055em; line-height: .98; }
@@ -516,7 +516,47 @@
 		.catalog-heading .eyebrow { color: var(--food-green); letter-spacing: .1em; }
 		.catalog-heading h1 { margin-top: 10px; font-size: clamp(30px, 3.5vw, 42px); letter-spacing: -.06em; }
 		.catalog-tools select { border-radius: 999px; }
-		.compare-trigger, #detail-compare { display: none !important; }
+		.catalog-tools .compare-trigger { border-radius: 999px; }
+		:root { --compare: #245c42; --compare-hover: #1b4632; --compare-ink: #fff; }
+		:root[data-theme="dark"] { --compare: #5cc28e; --compare-hover: #79d1a3; --compare-ink: #0d1f16; }
+		.catalog-tools .compare-trigger:not(:disabled), :root[data-theme="dark"] .catalog-tools .compare-trigger:not(:disabled) { border-color: var(--compare); background: var(--compare); color: var(--compare-ink); }
+		.catalog-tools .compare-trigger:hover:not(:disabled), :root[data-theme="dark"] .catalog-tools .compare-trigger:hover:not(:disabled) { border-color: var(--compare-hover); background: var(--compare-hover); color: var(--compare-ink); }
+		.compare-toggle { position: absolute; left: 10px; bottom: 10px; display: inline-flex; min-height: 30px; align-items: center; gap: 6px; padding: 0 11px; border: 0; border-radius: 999px; background: rgba(255,255,255,.94); color: #171715; font-size: 11px; font-weight: 700; box-shadow: 0 2px 8px rgba(0,0,0,.12); transition: background .2s, color .2s, transform .2s; }
+		.compare-toggle::before { content: "⇄"; font-size: 13px; line-height: 1; }
+		.compare-toggle:hover { transform: translateY(-1px); }
+		.compare-toggle[aria-pressed="true"] { background: var(--compare); color: var(--compare-ink); }
+		.compare-toggle[aria-pressed="true"]::before { content: "✓"; }
+		.compare-tray { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 31; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); padding: 8px 8px 8px 14px; border-radius: 999px; background: var(--ink); color: var(--paper); box-shadow: 0 12px 30px rgba(0,0,0,.25); transform: translateX(-50%); animation: tray-in .3s ease-out; }
+		.compare-tray[hidden] { display: none; }
+		.compare-tray-thumbs { display: flex; }
+		.compare-tray-thumbs img { width: 30px; height: 30px; margin-left: -8px; border: 2px solid var(--ink); border-radius: 50%; object-fit: cover; }
+		.compare-tray-thumbs img:first-child { margin-left: 0; }
+		.compare-tray-text { font-size: 12px; font-weight: 700; white-space: nowrap; }
+		.compare-tray button { min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+		.compare-tray .compare-tray-open { background: var(--compare); color: var(--compare-ink); }
+		.compare-tray .compare-tray-open:hover:not(:disabled) { background: var(--compare-hover); }
+		.compare-tray .compare-tray-open:disabled { cursor: not-allowed; opacity: .55; }
+		.compare-tray .compare-tray-clear { background: transparent; color: inherit; opacity: .75; }
+		.compare-tray .compare-tray-clear:hover { opacity: 1; }
+		@keyframes tray-in { from { opacity: 0; transform: translate(-50%, 12px); } }
+		@media (max-width: 650px) {
+			.compare-toggle { width: 34px; min-height: 34px; justify-content: center; padding: 0; font-size: 0; }
+			.compare-toggle::before { font-size: 15px; }
+			.compare-tray { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); gap: 8px; }
+			.compare-tray-thumbs { display: none; }
+		}
+		.comparison-badge { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #e7f6ec; color: #15803d; font-family: var(--body, inherit); font-size: 10px; font-weight: 700; letter-spacing: 0; vertical-align: middle; }
+		:root[data-theme="dark"] .comparison-badge { background: #1f3a2a; color: #7ad69a; }
+		.photo-credit { margin: 6px 0 0; color: var(--muted); font-size: 10px; line-height: 1.4; }
+		.photo-credit a { color: inherit; }
+		.comparison-extras { margin: 0; padding: 0; list-style: none; }
+		.comparison-extras li { display: flex; justify-content: space-between; gap: 10px; }
+		.comparison-extras li span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+		.comparison-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+		.comparison-add { min-height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--orange); color: #fff; font-size: 11px; font-weight: 700; }
+		.comparison-add:hover { filter: brightness(1.05); }
+		#comparison-dialog .comparison-remove { border-radius: 999px; }
+		@media (prefers-reduced-motion: reduce) { .compare-tray { animation: none; } }
 		.product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 		.product { overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: 0 5px 18px rgba(32,43,37,.035); transition: transform .2s, box-shadow .2s; }
 		.product:hover { transform: translateY(-3px); box-shadow: var(--food-shadow); }
@@ -663,7 +703,7 @@
 		.app-actions .bag-button { border-radius: 13px; }
 		.promo-banner { background: linear-gradient(110deg, #fb923c, #ea580c); }
 		.spotlight-copy {
-			background-image: linear-gradient(90deg, rgba(24, 24, 27, .96) 0%, rgba(24, 24, 27, .84) 42%, rgba(24, 24, 27, .18) 100%), url('/assets/food/chef-special.jpg');
+			background-image: linear-gradient(90deg, rgba(24, 24, 27, .96) 0%, rgba(24, 24, 27, .84) 42%, rgba(24, 24, 27, .18) 100%), url('/assets/food/banner-rice-and-stew.jpg');
 		}
 		.category-button:hover, .category-button[aria-pressed="true"] { background: var(--primary-light); color: var(--food-green-dark); }
 		.category-button[aria-pressed="true"] { box-shadow: inset 3px 0 var(--orange); }
@@ -687,6 +727,31 @@
 		.payment-option strong { font-size: 13px; }
 		.payment-option small { margin-top: 2px; color: var(--muted); font-size: 11px; font-weight: 500; }
 		@media (max-width: 480px) { .checkout-row { grid-template-columns: 1fr; } }
+		/* Promo codes */
+		.promo-row { display: flex; gap: 8px; }
+		.promo-row input { flex: 1; text-transform: uppercase; }
+		.promo-row input::placeholder { text-transform: none; }
+		.promo-row .filter-button { flex: 0 0 auto; min-width: 84px; }
+		.promo-message { min-height: 0; margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+		.promo-message:empty { display: none; }
+		.promo-message[data-tone="error"] { color: #b53b20; }
+		.promo-message[data-tone="ok"] { color: #257447; }
+		.promo-message button { margin-left: 6px; padding: 0; border: 0; background: transparent; color: inherit; font-size: 12px; font-weight: 700; text-decoration: underline; }
+		:root[data-theme="dark"] .promo-message[data-tone="ok"] { color: #9de0ad; }
+		/* Dish add-ons */
+		.detail-extras { display: grid; gap: 8px; margin: 18px 0 0; padding: 0; border: 0; }
+		.detail-extras legend { margin-bottom: 8px; padding: 0; font-size: 11px; font-weight: 700; }
+		.detail-extras .optional { color: var(--muted); font-weight: 500; }
+		#detail-extras-options { display: grid; gap: 8px; }
+		.extra-option { display: flex !important; align-items: center; gap: 10px; margin: 0 !important; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px !important; font-weight: 500 !important; cursor: pointer; }
+		.extra-option:has(input:checked) { border-color: var(--orange); background: var(--primary-light); }
+		.extra-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--orange); }
+		.extra-option span:first-of-type { flex: 1; }
+		.extra-option .extra-price { color: var(--muted); font-variant-numeric: tabular-nums; }
+		.cart-line-extras { margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+		/* Reorder */
+		.account-order-buttons { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+		.account-order-buttons .account-order-track { margin-top: 10px; }
 		/* Live order tracking */
 		dialog.tracking-dialog { width: min(520px, calc(100% - 24px)); }
 		.tracking-dialog .dialog-content { max-height: calc(100dvh - 30px); overflow-y: auto; }
@@ -710,6 +775,11 @@
 		.tracking-summary-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
 		.tracking-summary-row.total { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); font-weight: 700; }
 		.tracking-summary p { margin: 8px 0 0; color: var(--muted); }
+		.tracking-whatsapp { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; padding: 12px 16px; border-radius: 999px; background: #25d366; color: #073b1c; font-size: 14px; font-weight: 700; text-decoration: none; }
+		.tracking-whatsapp:hover { background: #1fbe5b; }
+		.tracking-whatsapp:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+		.tracking-whatsapp[hidden] { display: none; }
+		.tracking-whatsapp svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 		.tracking-live { min-height: 16px; margin: 10px 0 0; color: var(--muted); font-size: 11px; }
 		.tracking-live[data-live="true"] { color: #15803d; }
 		.tracking-live[data-live="true"]::before { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; content: ""; animation: step-pulse 1.6s ease-in-out infinite; }
@@ -801,7 +871,7 @@
 		<div class="spotlight-copy">
 			<div class="eyebrow">Made fresh. Delivered fast.</div>
 			<h2>Your next favorite is one tap away.</h2>
-			<p>Big comfort, bright flavors, and all your neighborhood favorites—made to order and brought right to you.</p>
+			<p>Smoky party jollof, pounded yam and egusi, suya and small chops: Nigerian favorites, made to order and brought right to you.</p>
 			<div class="delivery-promise"><span aria-hidden="true">⌖</span><strong>Delivering around you</strong><span>Ready in 25–35 min</span></div>
 			<a class="spotlight-demo-profile" href="#shop">Explore the menu <span aria-hidden="true">→</span></a>
 		</div>
@@ -831,15 +901,15 @@
 			<h2>Explore menu</h2>
 			<div class="filter-label">Category</div>
 			<div class="category-list" role="group" aria-label="Filter menu by category">
-				<button class="category-button" type="button" data-category="all" aria-pressed="true"><span>Everything</span><span class="category-count" data-count="all">14</span></button>
-				<button class="category-button" type="button" data-category="burgers" aria-pressed="false"><span>Burgers</span><span class="category-count" data-count="burgers">2</span></button>
-				<button class="category-button" type="button" data-category="pizza" aria-pressed="false"><span>Pizza</span><span class="category-count" data-count="pizza">2</span></button>
-				<button class="category-button" type="button" data-category="bowls" aria-pressed="false"><span>Bowls</span><span class="category-count" data-count="bowls">2</span></button>
-				<button class="category-button" type="button" data-category="salads" aria-pressed="false"><span>Salads</span><span class="category-count" data-count="salads">2</span></button>
-				<button class="category-button" type="button" data-category="sides" aria-pressed="false"><span>Sides</span><span class="category-count" data-count="sides">2</span></button>
-				<button class="category-button" type="button" data-category="desserts" aria-pressed="false"><span>Desserts</span><span class="category-count" data-count="desserts">2</span></button>
-				<button class="category-button" type="button" data-category="drinks" aria-pressed="false"><span>Drinks</span><span class="category-count" data-count="drinks">1</span></button>
-				<button class="category-button" type="button" data-category="specials" aria-pressed="false"><span>Specials</span><span class="category-count" data-count="specials">1</span></button>
+				<button class="category-button" type="button" data-category="all" aria-pressed="true"><span>Everything</span><span class="category-count" data-count="all">23</span></button>
+				<button class="category-button" type="button" data-category="rice" aria-pressed="false"><span>Rice dishes</span><span class="category-count" data-count="rice">4</span></button>
+				<button class="category-button" type="button" data-category="swallow" aria-pressed="false"><span>Soups &amp; swallow</span><span class="category-count" data-count="swallow">4</span></button>
+				<button class="category-button" type="button" data-category="grills" aria-pressed="false"><span>Grills &amp; suya</span><span class="category-count" data-count="grills">2</span></button>
+				<button class="category-button" type="button" data-category="pepper-soup" aria-pressed="false"><span>Pepper soup</span><span class="category-count" data-count="pepper-soup">2</span></button>
+				<button class="category-button" type="button" data-category="beans" aria-pressed="false"><span>Beans &amp; breakfast</span><span class="category-count" data-count="beans">3</span></button>
+				<button class="category-button" type="button" data-category="small-chops" aria-pressed="false"><span>Small chops &amp; sides</span><span class="category-count" data-count="small-chops">4</span></button>
+				<button class="category-button" type="button" data-category="drinks" aria-pressed="false"><span>Drinks</span><span class="category-count" data-count="drinks">2</span></button>
+				<button class="category-button" type="button" data-category="specials" aria-pressed="false"><span>Chef’s specials</span><span class="category-count" data-count="specials">2</span></button>
 			</div>
 			<div class="filter-label">Your order</div>
 			<button class="clear-filters" id="clear-filters" type="button">Reset menu</button>
@@ -868,19 +938,21 @@
 	<dialog class="product-dialog" id="product-dialog" aria-labelledby="detail-name">
 		<div class="dialog-content">
 			<div class="dialog-header"><div><h2 id="detail-name"></h2><p class="dialog-price" id="detail-price"></p></div><button class="icon-button" type="button" data-close-product aria-label="Close product details">×</button></div>
-			<div class="detail-gallery"><img class="detail-gallery-main" id="detail-image" alt=""><div class="detail-gallery-thumbs" id="detail-gallery-thumbs" aria-label="Menu photo gallery"></div><span class="demo-note">Freshly prepared in our kitchen.</span></div>
+			<div class="detail-gallery"><img class="detail-gallery-main" id="detail-image" alt=""><div class="detail-gallery-thumbs" id="detail-gallery-thumbs" aria-label="Menu photo gallery"></div><span class="demo-note">Freshly prepared in our kitchen.</span><p class="photo-credit" id="detail-credit"></p></div>
 			<div class="demo-rating" id="detail-rating"></div>
 			<p class="dialog-description" id="detail-description"></p>
 			<div id="detail-swatches" hidden></div>
-			<select id="detail-size" aria-label="Portion size" hidden><option value="XS">Snack</option><option value="S">Small</option><option value="M" selected>Regular</option><option value="L">Large</option><option value="XL">Share size</option></select>
+			<fieldset class="detail-extras" id="detail-extras" hidden><legend>Make it yours <span class="optional">(optional)</span></legend><div id="detail-extras-options"></div></fieldset>
 			<section class="detail-reviews" aria-labelledby="detail-reviews-title"><h3 id="detail-reviews-title">What people are saying <span class="demo-note">· sample reviews</span></h3><p id="detail-review-quote"></p></section>
 			<button class="checkout-button dialog-add" id="detail-add" type="button">Add to order</button><button class="filter-button dialog-add" id="detail-compare" type="button">Add to comparison</button>
 		</div>
 	</dialog>
 
+	<div class="compare-tray" id="compare-tray" role="region" aria-label="Dishes to compare" hidden><span class="compare-tray-thumbs" id="compare-tray-thumbs" aria-hidden="true"></span><span class="compare-tray-text" id="compare-tray-text"></span><button class="compare-tray-open" id="compare-tray-open" type="button">Compare</button><button class="compare-tray-clear" id="compare-tray-clear" type="button">Clear</button></div>
+
 	<dialog id="comparison-dialog" aria-labelledby="comparison-title">
 		<div class="dialog-content">
-			<div class="dialog-header"><div class="comparison-heading-copy"><h2 id="comparison-title">Compare products</h2><p>Review details side by side. Scroll horizontally to see every product.</p></div><button class="icon-button" type="button" data-close-comparison aria-label="Close comparison">×</button></div>
+			<div class="dialog-header"><div class="comparison-heading-copy"><h2 id="comparison-title">Compare dishes</h2><p>See up to three dishes side by side: price, rating, what's in them and the add-ons you can choose.</p></div><button class="icon-button" type="button" data-close-comparison aria-label="Close comparison">×</button></div>
 			<div id="comparison-content"></div>
 		</div>
 	</dialog>
@@ -953,6 +1025,7 @@
 			<p class="tracking-eta" id="tracking-eta"></p>
 			<ol class="tracking-steps" id="tracking-steps"></ol>
 			<details class="tracking-summary"><summary id="tracking-summary-title">Order details</summary><div id="tracking-summary"></div></details>
+			<a class="tracking-whatsapp" id="tracking-whatsapp" target="_blank" rel="noopener" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3Z"/><path d="M9 8.5c0 3.6 2.9 6.5 6.5 6.5l1-1.6-2-1-1 1a4 4 0 0 1-2.4-2.4l1-1-1-2Z"/></svg>Send order on WhatsApp</a>
 			<p class="tracking-live" id="tracking-live" role="status"></p>
 		</div>
 	</dialog>
@@ -972,6 +1045,11 @@
 					<legend>Payment</legend>
 					<label class="payment-option"><input type="radio" name="payment" value="cash" checked><span><strong>Pay on delivery</strong><small>Cash or bank transfer to the rider when your food arrives</small></span></label>
 				</fieldset>
+				<div class="promo-entry" id="promo-entry">
+					<label for="promo-code">Promo code <span class="optional">(optional)</span></label>
+					<div class="promo-row"><input id="promo-code" name="promoCode" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="e.g. WELCOME10"><button class="filter-button" id="promo-apply" type="button">Apply</button></div>
+					<p class="promo-message" id="promo-message" role="status" aria-live="polite"></p>
+				</div>
 				<div class="checkout-totals" id="checkout-totals"></div>
 				<p class="checkout-message" id="checkout-message" role="status" aria-live="polite"></p>
 				<button class="checkout-button" id="place-order" type="submit">Place order</button>
@@ -980,6 +1058,7 @@
 	</dialog>
 
 	<script type="module">
+		import { formatMoney } from '/src/money.js';
 		const toast = document.querySelector('#toast');
 		let toastTimer = 0;
 		function showToast(message, tone = 'default') {
@@ -1002,7 +1081,8 @@
 		recentlyViewed: 'food4u-recently-viewed-v1',
 		demoOrders: 'food4u-demo-orders',
 		theme: 'food4u-theme',
-		delivery: 'food4u-delivery-details-v1'
+		delivery: 'food4u-delivery-details-v1',
+		promo: 'food4u-promo-code-v1'
 		};
 		let activeAccount = null;
 	let pendingAccount = window.food4uAccount ?? null;
@@ -1037,7 +1117,8 @@
 			setTheme(theme);
 			saveState(storageKeys.theme, theme);
 		});
-		const formatPrice = (amount) => `$${amount.toFixed(2)}`;
+		let storeCurrency = 'NGN';
+		const formatPrice = (amount) => formatMoney(amount, storeCurrency);
 		// An unreachable or restarting server can answer with an empty or non-JSON body.
 		async function readApiResponse(response, fallbackMessage) {
 			let result = null;
@@ -1052,10 +1133,11 @@
 		let pricing = { deliveryFee: 0, freeDeliveryThreshold: 0, taxRate: 0 };
 		let payOnDelivery = false;
 		let deliveryEtaMinutes = 35;
-		fetch('/api/config')
+		const configLoaded = fetch('/api/config')
 			.then((response) => response.ok ? response.json() : null)
 			.then((config) => {
 				if (config?.pricing) pricing = config.pricing;
+				if (typeof pricing.currency === 'string') storeCurrency = pricing.currency;
 				payOnDelivery = config?.payOnDelivery === true;
 				if (Number.isFinite(config?.deliveryEtaMinutes)) deliveryEtaMinutes = config.deliveryEtaMinutes;
 				const promo = document.querySelector('#promo-text');
@@ -1072,6 +1154,7 @@
 			if (!response.ok) throw new Error(`Catalog request failed with status ${response.status}.`);
 			products = await response.json();
 			if (!Array.isArray(products) || products.length === 0) throw new Error('The catalog response was empty or invalid.');
+			await configLoaded; // prices are shown in the shop's currency, which the config names
 		} catch (error) {
 			console.error('Could not load the product catalog:', error);
 			const message = document.createElement('p');
@@ -1119,7 +1202,13 @@
 			favorite.type = 'button';
 			favorite.setAttribute('aria-pressed', 'false');
 			favorite.textContent = '♡';
-			imageWrap.append(image, tag, stockTag, favorite);
+			const compareToggle = document.createElement('button');
+			compareToggle.className = 'compare-toggle';
+			compareToggle.type = 'button';
+			compareToggle.setAttribute('aria-pressed', 'false');
+			compareToggle.textContent = 'Compare';
+			compareToggle.setAttribute('aria-label', `Compare ${product.name}`);
+			imageWrap.append(image, tag, stockTag, favorite, compareToggle);
 
 			const meta = document.createElement('div');
 			meta.className = 'product-meta';
@@ -1174,16 +1263,34 @@
 		const checkoutDialog = document.querySelector('#checkout-dialog');
 		const validSizes = ['XS', 'S', 'M', 'L', 'XL'];
 		const maxQuantity = 99;
+		// Keeps only add-ons the dish still offers, sorted so the same choice is always the same line.
+		const normalizeExtras = (product, extras) => [...new Set((Array.isArray(extras) ? extras : []).map(String))]
+			.filter((extraId) => (product.extras ?? []).some((extra) => extra.id === extraId))
+			.sort();
+		const sameLine = (left, right) => left.id === right.id && left.size === right.size
+			&& (left.extras ?? []).join(',') === (right.extras ?? []).join(',');
 		const normalizeCart = (savedCart) => Array.isArray(savedCart) ? savedCart.reduce((items, item) => {
 			if (!item || typeof item !== 'object') return items;
 			const id = String(item.id ?? '');
 			const quantity = Number(item.quantity);
 			if (!productById.has(id) || !validSizes.includes(item.size) || !Number.isSafeInteger(quantity) || quantity < 1) return items;
-			const existing = items.find((entry) => entry.id === id && entry.size === item.size);
+			const extras = normalizeExtras(productById.get(id), item.extras);
+			const line = { id, size: item.size, quantity: Math.min(maxQuantity, quantity), ...(extras.length ? { extras } : {}) };
+			const existing = items.find((entry) => sameLine(entry, line));
 			if (existing) existing.quantity = Math.min(maxQuantity, existing.quantity + quantity);
-			else items.push({ id, size: item.size, quantity: Math.min(maxQuantity, quantity) });
+			else items.push(line);
 			return items;
 		}, []) : [];
+		const lineExtras = (item) => {
+			const product = productById.get(item.id);
+			return (item.extras ?? []).map((extraId) => product.extras.find((extra) => extra.id === extraId)).filter(Boolean);
+		};
+		const lineUnitPrice = (item) => productById.get(item.id).price
+			+ lineExtras(item).reduce((sum, extra) => sum + extra.price, 0);
+		const lineLabel = (item) => {
+			const names = lineExtras(item).map((extra) => extra.name);
+			return names.length ? `${productById.get(item.id).name} (${names.join(', ')})` : productById.get(item.id).name;
+		};
 		let cart = normalizeCart(loadState(storageKeys.cart, []));
 		const normalizeFavorites = (savedFavorites) => new Set(
 			(Array.isArray(savedFavorites) ? savedFavorites : []).map(String).filter((id) => productById.has(id))
@@ -1238,12 +1345,41 @@
 		const saveFavorites = () => saveAccountData();
 
 		function cartSubtotal() {
-			return cart.reduce((sum, item) => sum + productById.get(item.id).price * item.quantity, 0);
+			return cart.reduce((sum, item) => sum + lineUnitPrice(item) * item.quantity, 0);
 		}
 
 		// The server prices the order, delivery and tax included.
 		let checkoutQuote = null;
 		let quoteGeneration = 0;
+		const savedPromo = loadState(storageKeys.promo, '');
+		let promoCode = typeof savedPromo === 'string' ? savedPromo : '';
+		function setPromoCode(code) {
+			promoCode = code;
+			saveState(storageKeys.promo, code);
+		}
+		function renderPromoMessage() {
+			const message = document.querySelector('#promo-message');
+			message.replaceChildren();
+			delete message.dataset.tone;
+			if (checkoutQuote?.promoError) {
+				message.dataset.tone = 'error';
+				message.textContent = checkoutQuote.promoError;
+				return;
+			}
+			if (checkoutQuote?.promo) {
+				message.dataset.tone = 'ok';
+				const remove = document.createElement('button');
+				remove.type = 'button';
+				remove.textContent = 'Remove';
+				remove.setAttribute('aria-label', `Remove promo code ${checkoutQuote.promo.code}`);
+				remove.addEventListener('click', () => {
+					setPromoCode('');
+					document.querySelector('#promo-code').value = '';
+					void refreshCheckoutQuote();
+				});
+				message.append(`${checkoutQuote.promo.code} applied · ${checkoutQuote.promo.description}`, remove);
+			}
+		}
 		async function refreshCheckoutQuote() {
 			const generation = ++quoteGeneration;
 			checkoutQuote = null;
@@ -1253,11 +1389,13 @@
 				const response = await fetch('/api/checkout/quote', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ items: cart })
+					body: JSON.stringify({ items: cart, ...(promoCode ? { promoCode } : {}) })
 				});
 				const result = await readApiResponse(response, 'Could not price your order.');
 				if (generation !== quoteGeneration) return;
 				checkoutQuote = result;
+				// A code that no longer applies is dropped so it isn't sent with the order.
+				if (result.promoError) setPromoCode('');
 				document.querySelector('#checkout-message').textContent = '';
 			} catch (error) {
 				if (generation !== quoteGeneration) return;
@@ -1281,6 +1419,7 @@
 				row.append(title, value);
 				container.append(row);
 			};
+			renderPromoMessage();
 			addRow('Subtotal', subtotal);
 			if (checkoutQuote?.error) {
 				document.querySelector('#checkout-message').textContent = checkoutQuote.error;
@@ -1290,6 +1429,7 @@
 				addRow('Delivery & tax', 'Calculating…');
 				return;
 			}
+			if (checkoutQuote.discount > 0) addRow(`Promo ${checkoutQuote.promo?.code ?? ''}`.trim(), -checkoutQuote.discount, 'discount');
 			addRow('Delivery', checkoutQuote.deliveryFee === 0 ? 'Free' : checkoutQuote.deliveryFee);
 			if (checkoutQuote.taxRate > 0) addRow(`Tax (${checkoutQuote.taxRate}%)`, checkoutQuote.tax);
 			addRow(payOnDelivery ? 'Total to pay on delivery' : 'Demo total', checkoutTotal());
@@ -1346,7 +1486,8 @@
 			mainImage.alt = product.imageAlt;
 			mainImage.style.filter = 'none';
 			const related = products.filter((item) => item.category === product.category && item.id !== product.id);
-			const galleryItems = [{ image: product.image, imageAlt: product.imageAlt }, ...related.slice(0, 2)];
+			const galleryItems = [{ image: product.image, imageAlt: product.imageAlt, imageCredit: product.imageCredit }, ...related.slice(0, 2)];
+			renderPhotoCredit(product);
 			const thumbnails = document.querySelector('#detail-gallery-thumbs');
 			thumbnails.replaceChildren();
 			galleryItems.forEach((item, index) => {
@@ -1354,7 +1495,7 @@
 				button.className = 'detail-gallery-thumb';
 				button.type = 'button';
 				button.setAttribute('aria-pressed', String(index === 0));
-				button.setAttribute('aria-label', index === 0 ? 'Main dish image' : `Related ${product.category} dish ${index}`);
+				button.setAttribute('aria-label', index === 0 ? 'Main dish image' : `Related dish: ${item.name}`);
 				const image = document.createElement('img');
 				image.src = item.image;
 				image.alt = '';
@@ -1363,6 +1504,7 @@
 					mainImage.src = item.image;
 					mainImage.alt = item.imageAlt;
 					mainImage.style.filter = 'none';
+					renderPhotoCredit(item);
 					thumbnails.querySelectorAll('button').forEach((thumb) => thumb.setAttribute('aria-pressed', String(thumb === button)));
 					document.querySelectorAll('#detail-swatches .color-swatch').forEach((swatch) => swatch.setAttribute('aria-pressed', 'false'));
 				});
@@ -1404,9 +1546,40 @@
 				});
 				swatches.append(button);
 			});
+			renderDetailExtras(product);
 			recordRecentlyViewed(product);
 			renderComparisonControls();
 			productDialog.showModal();
+		}
+
+		const selectedDetailExtras = () => [...document.querySelectorAll('#detail-extras-options input:checked')].map((input) => input.value);
+		function updateDetailPrice() {
+			if (!selectedProduct) return;
+			const price = lineUnitPrice({ id: selectedProduct.id, extras: normalizeExtras(selectedProduct, selectedDetailExtras()) });
+			document.querySelector('#detail-price').textContent = formatPrice(price);
+			document.querySelector('#detail-add').textContent = `Add to order · ${formatPrice(price)}`;
+		}
+		function renderDetailExtras(product) {
+			const fieldset = document.querySelector('#detail-extras');
+			const options = document.querySelector('#detail-extras-options');
+			const extras = product.extras ?? [];
+			fieldset.hidden = extras.length === 0;
+			options.replaceChildren(...extras.map((extra) => {
+				const label = document.createElement('label');
+				label.className = 'extra-option';
+				const input = document.createElement('input');
+				input.type = 'checkbox';
+				input.value = extra.id;
+				input.addEventListener('change', updateDetailPrice);
+				const name = document.createElement('span');
+				name.textContent = extra.name;
+				const price = document.createElement('span');
+				price.className = 'extra-price';
+				price.textContent = extra.price > 0 ? `+${formatPrice(extra.price)}` : 'Free';
+				label.append(input, name, price);
+				return label;
+			}));
+			updateDetailPrice();
 		}
 
 		async function setActiveAccount(user) {
@@ -1492,13 +1665,35 @@
 			document.querySelectorAll('.category-button').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.category === activeCategory && !favoritesOnly)));
 		}
 
+		// Menu photos come from Wikimedia Commons; their licenses ask for the author and license to be shown.
+		function renderPhotoCredit(item) {
+			const container = document.querySelector('#detail-credit');
+			container.replaceChildren();
+			const credit = item.imageCredit;
+			if (!credit?.author) return;
+			const link = (text, href) => {
+				if (!/^https:\/\//.test(href ?? '')) return document.createTextNode(text);
+				const anchor = document.createElement('a');
+				anchor.href = href;
+				anchor.target = '_blank';
+				anchor.rel = 'noopener';
+				anchor.textContent = text;
+				return anchor;
+			};
+			container.append('Photo: ', link(credit.author, credit.source), ' · ', link(credit.license, credit.licenseUrl), ' · Wikimedia Commons');
+		}
+
+		const categoryLabels = Object.fromEntries([...document.querySelectorAll('.category-button')]
+			.map((button) => [button.dataset.category, button.querySelector('span').textContent]));
+		const categoryLabel = (category) => categoryLabels[category] ?? category;
+
 		function renderComparisonControls() {
 			const compareButton = document.querySelector('#compare-products');
 			compareButton.textContent = `Compare (${comparison.length})`;
 			compareButton.disabled = comparison.length < 2;
 			compareButton.setAttribute('aria-label', comparison.length < 2
-				? `Compare products, ${comparison.length} selected; select at least 2`
-				: `Compare ${comparison.length} selected products`);
+				? `Compare dishes, ${comparison.length} selected; select at least 2`
+				: `Compare ${comparison.length} selected dishes`);
 			cards.forEach((card) => {
 				const detailsButton = card.querySelector('.details-button');
 				const product = productById.get(card.dataset.id);
@@ -1506,7 +1701,22 @@
 				detailsButton.setAttribute('aria-label', isSelected
 					? `View details for ${product.name}, selected for comparison`
 					: `View details for ${product.name}`);
+				const toggle = card.querySelector('.compare-toggle');
+				toggle.setAttribute('aria-pressed', String(isSelected));
+				toggle.textContent = isSelected ? 'Comparing' : 'Compare';
 			});
+			const tray = document.querySelector('#compare-tray');
+			tray.hidden = comparison.length === 0;
+			document.querySelector('#compare-tray-thumbs').replaceChildren(...comparison.map((id) => {
+				const thumb = document.createElement('img');
+				thumb.src = productById.get(id).image;
+				thumb.alt = '';
+				return thumb;
+			}));
+			document.querySelector('#compare-tray-text').textContent = comparison.length < 2
+				? `${comparison.length} of 3 · pick one more`
+				: `${comparison.length} dishes selected`;
+			document.querySelector('#compare-tray-open').disabled = comparison.length < 2;
 			const detailCompareButton = document.querySelector('#detail-compare');
 			if (selectedProduct) {
 				const isSelected = comparison.includes(selectedProduct.id);
@@ -1521,7 +1731,7 @@
 			if (comparison.length < 2) {
 				const message = document.createElement('p');
 				message.className = 'dialog-description';
-				message.textContent = 'Select at least two products to compare. You can compare up to three at a time.';
+				message.textContent = 'Pick at least two dishes to compare. Tap “Compare” on a dish photo; you can compare up to three at a time.';
 				container.append(message);
 				return;
 			}
@@ -1537,7 +1747,7 @@
 			const headerRow = document.createElement('tr');
 			const featureHeading = document.createElement('th');
 			featureHeading.scope = 'col';
-			featureHeading.textContent = 'Key details';
+			featureHeading.textContent = 'Dish';
 			headerRow.append(featureHeading);
 			for (const product of selectedProducts) {
 				const heading = document.createElement('th');
@@ -1551,7 +1761,7 @@
 				const name = document.createElement('strong');
 				name.textContent = product.name;
 				const category = document.createElement('span');
-				category.textContent = product.category;
+				category.textContent = categoryLabel(product.category);
 				productInfo.append(name, category);
 				productCard.append(image, productInfo);
 				heading.append(productCard);
@@ -1561,11 +1771,51 @@
 			table.append(head);
 
 			const body = document.createElement('tbody');
+			// Badges only mark a clear winner: no badge when the dishes tie.
+			const bestBy = (score, pickHighest) => {
+				const scores = selectedProducts.map(score);
+				const best = pickHighest ? Math.max(...scores) : Math.min(...scores);
+				return scores.filter((value) => value === best).length === 1 ? selectedProducts[scores.indexOf(best)].id : null;
+			};
+			const cheapestId = bestBy((product) => product.price, false);
+			const topRatedId = bestBy((product) => Math.round(ratingFor(product).score * 10), true);
+			const withBadge = (text, badge) => (cell) => {
+				cell.append(text);
+				if (badge) {
+					const label = document.createElement('span');
+					label.className = 'comparison-badge';
+					label.textContent = badge;
+					cell.append(label);
+				}
+			};
 			const rows = [
-				['Price', (product) => formatPrice(product.price)],
-				['Category', (product) => product.category],
-				['Details', (product) => product.detail],
-				['Collection tag', (product) => product.tag]
+				['Price', (product) => withBadge(formatPrice(product.price), product.id === cheapestId ? 'Best price' : '')],
+				['Rating', (product) => {
+					const rating = ratingFor(product);
+					return withBadge(`★ ${rating.score.toFixed(1)} (${rating.count} sample reviews)`, product.id === topRatedId ? 'Top rated' : '');
+				}],
+				['Category', (product) => categoryLabel(product.category)],
+				['What\u2019s in it', (product) => product.detail],
+				['Add-ons', (product) => (cell) => {
+					const extras = Array.isArray(product.extras) ? product.extras : [];
+					if (!extras.length) {
+						cell.textContent = 'None';
+						return;
+					}
+					const list = document.createElement('ul');
+					list.className = 'comparison-extras';
+					list.append(...extras.map((extra) => {
+						const item = document.createElement('li');
+						const name = document.createElement('span');
+						name.textContent = extra.name;
+						const price = document.createElement('span');
+						price.textContent = extra.price > 0 ? `+${formatPrice(extra.price)}` : 'Free';
+						item.append(name, price);
+						return item;
+					}));
+					cell.append(list);
+				}],
+				['Good to know', (product) => product.tag]
 			];
 			for (const [label, getValue] of rows) {
 				const row = document.createElement('tr');
@@ -1576,7 +1826,9 @@
 				row.append(heading);
 				for (const product of selectedProducts) {
 					const cell = document.createElement('td');
-					cell.textContent = getValue(product);
+					const value = getValue(product);
+					if (typeof value === 'function') value(cell);
+					else cell.textContent = value;
 					row.append(cell);
 				}
 				body.append(row);
@@ -1589,13 +1841,22 @@
 			removeRow.append(removeHeading);
 			for (const product of selectedProducts) {
 				const cell = document.createElement('td');
+				const actions = document.createElement('div');
+				actions.className = 'comparison-actions';
+				const addButton = document.createElement('button');
+				addButton.className = 'comparison-add';
+				addButton.type = 'button';
+				addButton.dataset.addComparison = product.id;
+				addButton.textContent = 'Add to order';
+				addButton.setAttribute('aria-label', `Add ${product.name} to your order`);
 				const removeButton = document.createElement('button');
 				removeButton.className = 'comparison-remove';
 				removeButton.type = 'button';
 				removeButton.dataset.removeComparison = product.id;
 				removeButton.textContent = 'Remove';
 				removeButton.setAttribute('aria-label', `Remove ${product.name} from comparison`);
-				cell.append(removeButton);
+				actions.append(addButton, removeButton);
+				cell.append(actions);
 				removeRow.append(cell);
 			}
 			body.append(removeRow);
@@ -1603,7 +1864,7 @@
 			const tableWrap = document.createElement('div');
 			tableWrap.className = 'comparison-table-wrap';
 			tableWrap.setAttribute('role', 'region');
-			tableWrap.setAttribute('aria-label', 'Side-by-side product comparison');
+			tableWrap.setAttribute('aria-label', 'Side-by-side dish comparison');
 			tableWrap.tabIndex = 0;
 			tableWrap.append(table);
 			container.append(tableWrap);
@@ -1614,7 +1875,7 @@
 				comparison = comparison.filter((id) => id !== product.id);
 				showToast(`${product.name} removed from comparison`);
 			} else if (comparison.length >= 3) {
-				showToast('Compare up to 3 products at a time', 'warning');
+				showToast('Compare up to 3 dishes at a time', 'warning');
 				return;
 			} else {
 				comparison.push(product.id);
@@ -1639,7 +1900,7 @@
 
 		function renderCart() {
 			const itemTotal = cart.reduce((sum, item) => sum + item.quantity, 0);
-			const subtotal = cart.reduce((sum, item) => sum + productById.get(item.id).price * item.quantity, 0);
+			const subtotal = cartSubtotal();
 			document.querySelectorAll('.bag-count').forEach((badge) => { badge.textContent = String(itemTotal); });
 			document.querySelector('#open-cart').setAttribute('aria-label', `Open your order, ${itemTotal} ${itemTotal === 1 ? 'item' : 'items'}`);
 			document.querySelector('.drawer-count').textContent = itemTotal ? `(${itemTotal})` : '';
@@ -1665,7 +1926,7 @@
 				container.append(empty);
 				return;
 			}
-			cart.forEach((item) => {
+			cart.forEach((item, lineIndex) => {
 				const product = productById.get(item.id);
 				const line = document.createElement('div');
 				line.className = 'cart-line';
@@ -1678,14 +1939,17 @@
 				name.textContent = product.name;
 				const detail = document.createElement('div');
 				detail.className = 'cart-line-detail';
-				detail.textContent = `Freshly prepared · ${formatPrice(product.price)}`;
+				detail.textContent = `Freshly prepared · ${formatPrice(lineUnitPrice(item))}`;
+				const extrasText = lineExtras(item).map((extra) => extra.name).join(' · ');
+				const extrasLine = document.createElement('div');
+				extrasLine.className = 'cart-line-extras';
+				extrasLine.textContent = extrasText;
 				const quantity = document.createElement('div');
 				quantity.className = 'quantity-control';
 				const decrease = document.createElement('button');
 				decrease.type = 'button';
 				decrease.dataset.cartAction = 'decrease';
-				decrease.dataset.id = item.id;
-				decrease.dataset.size = item.size;
+				decrease.dataset.line = String(lineIndex);
 				decrease.setAttribute('aria-label', `Decrease ${product.name} quantity`);
 				decrease.textContent = '−';
 				const amount = document.createElement('span');
@@ -1693,19 +1957,17 @@
 				const increase = document.createElement('button');
 				increase.type = 'button';
 				increase.dataset.cartAction = 'increase';
-				increase.dataset.id = item.id;
-				increase.dataset.size = item.size;
+				increase.dataset.line = String(lineIndex);
 				increase.disabled = item.quantity >= maxQuantity;
 				increase.setAttribute('aria-label', `Increase ${product.name} quantity`);
 				increase.textContent = '+';
 				quantity.append(decrease, amount, increase);
-				info.append(name, detail, quantity);
+				info.append(name, ...(extrasText ? [extrasLine] : []), detail, quantity);
 				const remove = document.createElement('button');
 				remove.className = 'remove-line';
 				remove.type = 'button';
 				remove.dataset.cartAction = 'remove';
-				remove.dataset.id = item.id;
-				remove.dataset.size = item.size;
+				remove.dataset.line = String(lineIndex);
 				remove.setAttribute('aria-label', `Remove ${product.name} from your order`);
 				remove.textContent = 'Remove';
 				line.append(image, info, remove);
@@ -1713,11 +1975,13 @@
 			});
 		}
 
-		function addToCart(product, size = 'M') {
-			const existing = cart.find((item) => item.id === product.id && item.size === size);
+		function addToCart(product, extras = []) {
+			const normalized = normalizeExtras(product, extras);
+			const line = { id: product.id, size: 'M', quantity: 1, ...(normalized.length ? { extras: normalized } : {}) };
+			const existing = cart.find((item) => sameLine(item, line));
 			if (existing && existing.quantity >= maxQuantity) return false;
 			if (existing) existing.quantity += 1;
-			else cart.push({ id: product.id, size, quantity: 1 });
+			else cart.push(line);
 			saveCart();
 			renderCart();
 			showToast(`${product.name} added to your order`, 'success');
@@ -1799,6 +2063,9 @@
 				showToast(isSaved ? 'Removed from saved items' : 'Saved to your list', isSaved ? 'warning' : 'success');
 				if (favoritesOnly) renderCatalog();
 			}
+			if (event.target.closest('.compare-toggle')) {
+				toggleComparison(product);
+			}
 			if (event.target.closest('.details-button')) {
 				openProductDetails(product);
 			}
@@ -1817,23 +2084,39 @@
 
 		document.querySelector('#detail-add').addEventListener('click', () => {
 			if (!selectedProduct) return;
-			if (!addToCart(selectedProduct, document.querySelector('#detail-size').value)) {
+			if (!addToCart(selectedProduct, selectedDetailExtras())) {
 				document.querySelector('#detail-add').textContent = 'Limit reached';
 				return;
 			}
-			document.querySelector('#detail-add').textContent = 'Add to order';
 			productDialog.close();
 			openCart();
 		});
 		document.querySelector('#detail-compare').addEventListener('click', () => {
 			if (selectedProduct) toggleComparison(selectedProduct);
 		});
-		document.querySelector('#compare-products').addEventListener('click', () => {
+		document.querySelector('#compare-products').addEventListener('click', () => openComparison());
+		document.querySelector('[data-close-comparison]').addEventListener('click', () => comparisonDialog.close());
+		const openComparison = () => {
 			renderComparison();
 			comparisonDialog.showModal();
+		};
+		document.querySelector('#compare-tray-open').addEventListener('click', openComparison);
+		document.querySelector('#compare-tray-clear').addEventListener('click', () => {
+			comparison = [];
+			saveState(storageKeys.comparison, comparison);
+			renderComparisonControls();
+			showToast('Comparison cleared');
 		});
-		document.querySelector('[data-close-comparison]').addEventListener('click', () => comparisonDialog.close());
 		document.querySelector('#comparison-content').addEventListener('click', (event) => {
+			const addButton = event.target.closest('[data-add-comparison]');
+			if (addButton) {
+				const product = productById.get(addButton.dataset.addComparison);
+				if (!product) return;
+				const added = addToCart(product);
+				addButton.textContent = added ? 'Added ✓' : 'Limit reached';
+				window.setTimeout(() => { addButton.textContent = 'Add to order'; }, 1200);
+				return;
+			}
 			const button = event.target.closest('[data-remove-comparison]');
 			if (!button) return;
 			const product = productById.get(button.dataset.removeComparison);
@@ -1869,8 +2152,8 @@
 		cartDialog.addEventListener('click', (event) => {
 			const button = event.target.closest('[data-cart-action]');
 			if (!button) return;
-			const index = cart.findIndex((item) => item.id === button.dataset.id && item.size === button.dataset.size);
-			if (index < 0) return;
+			const index = Number(button.dataset.line);
+			if (!cart[index]) return;
 			if (button.dataset.cartAction === 'increase') {
 				if (cart[index].quantity >= maxQuantity) {
 					showToast(`Maximum quantity is ${maxQuantity}`, 'warning');
@@ -1900,6 +2183,7 @@
 			document.querySelector('#payment-options').hidden = !payOnDelivery;
 			document.querySelector('#place-order').textContent = payOnDelivery ? 'Place order' : 'Place demo order';
 			document.querySelector('#checkout-message').textContent = '';
+			document.querySelector('#promo-code').value = promoCode;
 			checkoutForm.hidden = false;
 			checkoutBody.querySelector('.checkout-success')?.remove();
 			void refreshCheckoutQuote();
@@ -1918,9 +2202,10 @@
 				const response = await fetch('/api/orders', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ customer, items: cart })
+					body: JSON.stringify({ customer, items: cart, ...(promoCode ? { promoCode } : {}) })
 				});
 				const result = await readApiResponse(response, 'Could not place your order. Please try again.');
+				setPromoCode('');
 				cart = [];
 				saveCart();
 				renderCart();
@@ -1928,6 +2213,7 @@
 				window.dispatchEvent(new CustomEvent('food4u:order-placed', { detail: result }));
 			} catch (error) {
 				message.textContent = error instanceof Error ? error.message : 'Could not place your order. Please try again.';
+				if (promoCode) void refreshCheckoutQuote();
 			} finally {
 				button.disabled = false;
 				button.textContent = 'Place order';
@@ -1952,11 +2238,12 @@
 				id: `DD-DEMO-${Date.now().toString(36).toUpperCase()}`,
 				createdAt: new Date().toISOString(),
 				total: checkoutTotal(),
+				currency: storeCurrency,
 				items: cart.map((item) => ({
-					name: productById.get(item.id).name,
+					name: lineLabel(item),
 					size: item.size,
 					quantity: item.quantity,
-					price: productById.get(item.id).price
+					price: lineUnitPrice(item)
 				}))
 			};
 			const demoOrders = loadState(storageKeys.demoOrders, []);
@@ -1992,6 +2279,57 @@
 			});
 			success.append(title, confirmation, orderItems, profileButton);
 			document.querySelector('#checkout-body').append(success);
+		});
+
+		function applyPromoCode() {
+			const input = document.querySelector('#promo-code');
+			const code = input.value.trim().toUpperCase();
+			input.value = code;
+			setPromoCode(code);
+			void refreshCheckoutQuote();
+		}
+		document.querySelector('#promo-apply').addEventListener('click', applyPromoCode);
+		document.querySelector('#promo-code').addEventListener('keydown', (event) => {
+			if (event.key !== 'Enter') return;
+			event.preventDefault();
+			applyPromoCode();
+		});
+
+		// "Order again" from the account's order history puts a past order back in the cart, at
+		// today's prices, skipping dishes and add-ons that are no longer on the menu.
+		window.addEventListener('food4u:reorder', (event) => {
+			const items = Array.isArray(event.detail?.items) ? event.detail.items : [];
+			let added = 0;
+			let skipped = 0;
+			for (const item of items) {
+				const product = productById.get(String(item.productId));
+				const quantity = Number(item.quantity);
+				if (!product || !Number.isSafeInteger(quantity) || quantity < 1) {
+					skipped += 1;
+					continue;
+				}
+				const extraIds = (Array.isArray(item.extras) ? item.extras : []).map((extra) => String(extra?.id ?? extra));
+				const extras = normalizeExtras(product, extraIds);
+				if (extras.length < extraIds.length) skipped += 1;
+				const line = { id: product.id, size: 'M', quantity: 0, ...(extras.length ? { extras } : {}) };
+				let existing = cart.find((entry) => sameLine(entry, line));
+				if (!existing) {
+					existing = line;
+					cart.push(line);
+				}
+				existing.quantity = Math.min(maxQuantity, existing.quantity + quantity);
+				added += quantity;
+			}
+			if (added === 0) {
+				showToast('Those dishes are no longer on the menu.', 'warning');
+				return;
+			}
+			saveCart();
+			renderCart();
+			openCart();
+			showToast(skipped
+				? `Added ${added} ${added === 1 ? 'dish' : 'dishes'}. Some items are no longer available.`
+				: `Added ${added} ${added === 1 ? 'dish' : 'dishes'} to your order`, skipped ? 'warning' : 'success');
 		});
 
 		document.querySelectorAll('[data-count]').forEach((count) => {

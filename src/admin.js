@@ -1,3 +1,4 @@
+import { formatMoney } from './money.js';
 const fulfillmentLabels = {
 	received: 'New order',
 	preparing: 'Preparing',
@@ -20,7 +21,7 @@ const paymentLabels = {
 	reversed: ['Payment reversed', 'danger']
 };
 
-const state = { view: 'active', orders: [], paidOrders: new Map(), menu: [], currency: 'USD', confirmingCancel: null, newOrderIds: new Set() };
+const state = { view: 'active', orders: [], paidOrders: new Map(), menu: [], currency: 'NGN', confirmingCancel: null, newOrderIds: new Set() };
 const ordersElement = document.querySelector('#orders');
 const toastElement = document.querySelector('#toast');
 const liveStatus = document.querySelector('#live-status');
@@ -52,13 +53,7 @@ function showToast(message) {
 	toastTimer = window.setTimeout(() => toastElement.classList.remove('is-visible'), 3200);
 }
 
-const money = (amount, currency = state.currency) => {
-	try {
-		return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount);
-	} catch {
-		return `${currency} ${Number(amount).toFixed(2)}`;
-	}
-};
+const money = (amount, currency = state.currency) => formatMoney(amount, currency);
 
 function timeAgo(isoDate) {
 	const seconds = Math.round((Date.now() - new Date(isoDate).valueOf()) / 1000);
@@ -187,10 +182,13 @@ function orderCard(order) {
 		h('span', {}, order.customer.address || 'No delivery address yet'),
 		order.customer.notes ? h('span', { className: 'notes' }, `Note: ${order.customer.notes}`) : null),
 	h('ul', { className: 'items' }, order.items.map((item) => h('li', {},
-		h('span', {}, `${item.quantity} × ${item.name}`),
+		h('span', {}, `${item.quantity} × ${item.name}`,
+			item.extras?.length ? h('span', { className: 'extras' }, item.extras.map((extra) => extra.name).join(' · ')) : null),
 		h('span', {}, money(item.unitPrice * item.quantity, order.currency))))),
 	h('div', { className: 'totals' },
 		h('div', {}, h('span', {}, 'Subtotal'), h('span', {}, money(order.subtotal, order.currency))),
+		order.promoCode ? h('div', { className: 'discount' }, h('span', {}, `Promo ${order.promoCode}`),
+			h('span', {}, order.discount ? `-${money(order.discount, order.currency)}` : 'Free delivery')) : null,
 		order.deliveryFee ? h('div', {}, h('span', {}, 'Delivery'), h('span', {}, money(order.deliveryFee, order.currency))) : null,
 		order.tax ? h('div', {}, h('span', {}, 'Tax'), h('span', {}, money(order.tax, order.currency))) : null),
 	actions.childElementCount ? actions : null);
@@ -308,9 +306,9 @@ function menuRow(product) {
 		type: 'number',
 		inputmode: 'decimal',
 		min: '0.50',
-		max: '1000',
+		max: '10000000',
 		step: '0.01',
-		value: product.price.toFixed(2),
+		value: String(product.price),
 		'aria-label': `Price for ${product.name}`
 	});
 	const availableInput = h('input', { type: 'checkbox', 'aria-label': `${product.name} is on the menu` });
@@ -372,12 +370,132 @@ async function loadMenu() {
 	document.querySelector('#menu-rows').replaceChildren(...menu.map(menuRow));
 }
 
+function promoRow(promo) {
+	const activeInput = h('input', { type: 'checkbox', 'aria-label': `${promo.code} can be used` });
+	activeInput.checked = promo.active;
+	const activeText = h('span', {}, promo.active ? 'On' : 'Paused');
+	const expired = promo.expiresAt && new Date(promo.expiresAt) <= new Date();
+	const usedUp = promo.maxUses !== null && promo.uses >= promo.maxUses;
+	activeInput.addEventListener('change', async () => {
+		activeInput.disabled = true;
+		try {
+			const { promo: updated } = await api(`/api/admin/promos/${encodeURIComponent(promo.code)}`, {
+				method: 'PATCH', body: { active: activeInput.checked }
+			});
+			row.replaceWith(promoRow(updated));
+			showToast(`${updated.code} ${updated.active ? 'is on' : 'is paused'}`);
+		} catch (error) {
+			activeInput.checked = !activeInput.checked;
+			activeInput.disabled = false;
+			showToast(error.message);
+		}
+	});
+	let confirming = false;
+	const remove = h('button', { className: 'button secondary', type: 'button' }, 'Delete');
+	remove.addEventListener('click', async () => {
+		if (!confirming) {
+			confirming = true;
+			remove.textContent = 'Confirm delete';
+			remove.className = 'button danger';
+			return;
+		}
+		remove.disabled = true;
+		try {
+			await api(`/api/admin/promos/${encodeURIComponent(promo.code)}`, { method: 'DELETE' });
+			row.remove();
+			showToast(`${promo.code} deleted`);
+			if (!document.querySelector('#promo-rows').childElementCount) renderPromos([]);
+		} catch (error) {
+			remove.disabled = false;
+			showToast(error.message);
+		}
+	});
+	remove.addEventListener('blur', () => {
+		confirming = false;
+		remove.textContent = 'Delete';
+		remove.className = 'button secondary';
+	});
+	const row = h('tr', { className: promo.active && !expired && !usedUp ? '' : 'is-unavailable' },
+		h('td', {}, h('span', { className: 'promo-code' }, promo.code)),
+		h('td', {}, promo.description,
+			promo.minSubtotal > 0 ? h('span', { className: 'promo-note' }, `Orders over ${money(promo.minSubtotal)}`) : null),
+		h('td', {}, promo.maxUses === null ? `${promo.uses}` : `${promo.uses} of ${promo.maxUses}`,
+			usedUp ? h('span', { className: 'promo-note' }, 'All used') : null),
+		h('td', {}, promo.expiresAt ? new Date(promo.expiresAt).toLocaleDateString() : 'Never',
+			expired ? h('span', { className: 'promo-note' }, 'Expired') : null),
+		h('td', {}, h('label', { className: 'switch' }, activeInput, h('span', { className: 'switch-track', 'aria-hidden': 'true' }), activeText)),
+		h('td', {}, remove));
+	return row;
+}
+
+function renderPromos(promos) {
+	const rows = document.querySelector('#promo-rows');
+	if (promos.length === 0) {
+		rows.replaceChildren(h('tr', {}, h('td', { colspan: '6', className: 'empty' }, 'No promo codes yet. Create one above.')));
+		return;
+	}
+	rows.replaceChildren(...promos.map(promoRow));
+}
+
+async function loadPromos() {
+	const { promos, currency } = await api('/api/admin/promos');
+	state.currency = currency;
+	renderPromos(promos);
+}
+
+function setupPromoForm() {
+	const form = document.querySelector('#promo-form');
+	const kind = form.elements.kind;
+	const amount = form.elements.amount;
+	const error = document.querySelector('#promo-form-error');
+	const syncAmount = () => {
+		const percent = kind.value === 'percent';
+		document.querySelector('#promo-amount-field').hidden = kind.value === 'free_delivery';
+		amount.required = kind.value !== 'free_delivery';
+		document.querySelector('#promo-amount-label').textContent = percent ? 'Percent' : `Amount (${state.currency})`;
+		amount.min = percent ? '1' : '0.01';
+		amount.max = percent ? '100' : '10000000';
+		amount.step = percent ? '1' : '0.01';
+	};
+	kind.addEventListener('change', syncAmount);
+	syncAmount();
+	form.addEventListener('submit', async (event) => {
+		event.preventDefault();
+		error.textContent = '';
+		const button = form.querySelector('button[type="submit"]');
+		const optionalNumber = (input) => input.value.trim() === '' ? null : Number(input.value);
+		const expires = form.elements.expires.value;
+		const body = {
+			code: form.elements.code.value.trim().toUpperCase(),
+			kind: kind.value,
+			...(kind.value === 'free_delivery' ? {} : { amount: Number(amount.value) }),
+			minSubtotal: optionalNumber(form.elements.minSubtotal) ?? 0,
+			maxUses: optionalNumber(form.elements.maxUses),
+			// The code works until the end of the chosen day in the shop's time zone.
+			...(expires ? { expiresAt: new Date(`${expires}T23:59:59.999`).toISOString() } : {})
+		};
+		button.disabled = true;
+		try {
+			const { promo } = await api('/api/admin/promos', { method: 'POST', body });
+			form.reset();
+			syncAmount();
+			showToast(`${promo.code} created · ${promo.description}`);
+			await loadPromos();
+		} catch (requestError) {
+			error.textContent = requestError.message;
+		} finally {
+			button.disabled = false;
+		}
+	});
+}
+
 function selectTab(name) {
-	for (const tab of ['orders', 'menu']) {
+	for (const tab of ['orders', 'menu', 'promos']) {
 		document.querySelector(`#tab-${tab}`).setAttribute('aria-selected', String(tab === name));
 		document.querySelector(`#panel-${tab}`).hidden = tab !== name;
 	}
 	if (name === 'menu') void loadMenu().catch((error) => showToast(error.message));
+	if (name === 'promos') void loadPromos().catch((error) => showToast(error.message));
 }
 
 async function start() {
@@ -404,6 +522,8 @@ async function start() {
 	document.querySelector('#panel-orders').hidden = false;
 	document.querySelector('#tab-orders').addEventListener('click', () => selectTab('orders'));
 	document.querySelector('#tab-menu').addEventListener('click', () => selectTab('menu'));
+	document.querySelector('#tab-promos').addEventListener('click', () => selectTab('promos'));
+	setupPromoForm();
 	document.querySelectorAll('[data-view]').forEach((button) => {
 		button.addEventListener('click', () => {
 			state.view = button.dataset.view;

@@ -32,6 +32,7 @@ import {
   getPayPalSettings,
   getProducts,
   getTrackedOrder,
+  CURRENCY,
   describeOrderStatus,
   isOrderFinished,
   requestPasswordReset,
@@ -46,18 +47,32 @@ import {
   type TrackedOrder,
 } from './src/api';
 
-type CartLine = { productId: string; quantity: number };
+// Add-ons are chosen on the website; the app keeps them so a synced cart stays intact.
+type CartLine = { productId: string; quantity: number; extras?: string[] };
+
+const lineKey = (line: CartLine) => `${line.productId}:${(line.extras ?? []).join(',')}`;
+const toOrderItem = (line: CartLine) => ({
+  id: line.productId,
+  size: 'M',
+  quantity: line.quantity,
+  ...(line.extras?.length ? { extras: line.extras } : {}),
+});
+const fromAccountItem = (item: AccountData['cart'][number]): CartLine => ({
+  productId: item.id,
+  quantity: item.quantity,
+  ...(item.extras?.length ? { extras: [...item.extras].sort() } : {}),
+});
 
 const categories = [
   { id: 'all', label: 'Everything' },
-  { id: 'burgers', label: 'Burgers' },
-  { id: 'pizza', label: 'Pizza' },
-  { id: 'bowls', label: 'Bowls' },
-  { id: 'salads', label: 'Salads' },
-  { id: 'sides', label: 'Sides' },
-  { id: 'desserts', label: 'Desserts' },
+  { id: 'rice', label: 'Rice dishes' },
+  { id: 'swallow', label: 'Soups & swallow' },
+  { id: 'grills', label: 'Grills & suya' },
+  { id: 'pepper-soup', label: 'Pepper soup' },
+  { id: 'beans', label: 'Beans & breakfast' },
+  { id: 'small-chops', label: 'Small chops & sides' },
   { id: 'drinks', label: 'Drinks' },
-  { id: 'specials', label: 'Specials' },
+  { id: 'specials', label: 'Chef’s specials' },
 ];
 
 const cartStorageKey = 'food4u-mobile-cart-v1';
@@ -94,7 +109,9 @@ function readCart(value: string | null): CartLine[] {
       typeof line.productId === 'string' &&
       Number.isSafeInteger(line.quantity) &&
       line.quantity > 0 &&
-      line.quantity <= 99,
+      line.quantity <= 99 &&
+      (line.extras === undefined
+        || (Array.isArray(line.extras) && line.extras.every((extra: unknown) => typeof extra === 'string'))),
   );
 }
 
@@ -110,16 +127,25 @@ function mergeCart(
   accountCart: AccountData['cart'],
   guestCart: CartLine[],
 ): CartLine[] {
-  const merged = new Map<string, number>();
-  for (const line of accountCart) merged.set(line.id, line.quantity);
-  for (const line of guestCart) {
-    merged.set(line.productId, Math.min(99, (merged.get(line.productId) ?? 0) + line.quantity));
+  const merged = new Map<string, CartLine>();
+  for (const line of [...accountCart.map(fromAccountItem), ...guestCart]) {
+    const existing = merged.get(lineKey(line));
+    merged.set(lineKey(line), existing
+      ? { ...existing, quantity: Math.min(99, existing.quantity + line.quantity) }
+      : line);
   }
-  return [...merged].map(([productId, quantity]) => ({ productId, quantity }));
+  return [...merged.values()];
 }
 
-function formatPrice(price: number) {
-  return `$${price.toFixed(2)}`;
+const currencySymbols: Record<string, string> = { NGN: '₦', USD: '$', GBP: '£', EUR: '€' };
+
+// ₦4,500 for whole amounts, ₦4,837.50 otherwise. Built by hand so it works on every JS engine.
+function formatPrice(price: number, currency = CURRENCY) {
+  const whole = Math.round(price * 100) % 100 === 0;
+  const [units, decimals] = Math.abs(price).toFixed(2).split('.');
+  const grouped = units.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const symbol = currencySymbols[currency] ?? `${currency} `;
+  return `${price < 0 ? '-' : ''}${symbol}${grouped}${whole ? '' : `.${decimals}`}`;
 }
 
 function imageUri(path: string) {
@@ -207,7 +233,7 @@ export default function App() {
     }
     let active = true;
     const timer = setTimeout(() => {
-      getCheckoutQuote(cart.map((line) => ({ id: line.productId, size: 'M', quantity: line.quantity })))
+      getCheckoutQuote(cart.map(toOrderItem))
         .then((result) => {
           if (!active) return;
           setQuote(result);
@@ -296,7 +322,7 @@ export default function App() {
             setCart(mergeCart(data.cart, guestCart));
             setFavorites([...new Set([...data.favorites, ...guestFavorites])]);
           } else {
-            setCart(data.cart.map((item) => ({ productId: item.id, quantity: item.quantity })));
+            setCart(data.cart.map(fromAccountItem));
             setFavorites(data.favorites);
           }
           setAccountReady(true);
@@ -354,11 +380,7 @@ export default function App() {
     if (!sessionToken || !accountUser || !accountReady) return;
     if (IS_DEMO_BUILD) return;
     const accountData: AccountData = {
-      cart: cart.map((line) => ({
-        id: line.productId,
-        size: 'M',
-        quantity: line.quantity,
-      })),
+      cart: cart.map(toOrderItem),
       favorites,
       updatedAt: null,
     };
@@ -384,19 +406,26 @@ export default function App() {
     () =>
       cart.flatMap((line) => {
         const product = products.find((item) => item.id === line.productId);
-        return product ? [{ product, quantity: line.quantity }] : [];
+        if (!product) return [];
+        const extras = (line.extras ?? []).flatMap((extraId) => {
+          const extra = product.extras?.find((entry) => entry.id === extraId);
+          return extra ? [extra] : [];
+        });
+        const unitPrice = product.price + extras.reduce((total, extra) => total + extra.price, 0);
+        return [{ key: lineKey(line), product, extras, unitPrice, quantity: line.quantity }];
       }),
     [cart, products],
   );
   const cartCount = cartItems.reduce((total, item) => total + item.quantity, 0);
-  const cartTotal = cartItems.reduce((total, item) => total + item.product.price * item.quantity, 0);
+  const cartTotal = cartItems.reduce((total, item) => total + item.unitPrice * item.quantity, 0);
 
   function addToCart(product: Product) {
     setCart((current) => {
-      const existing = current.find((line) => line.productId === product.id);
+      const key = lineKey({ productId: product.id, quantity: 1 });
+      const existing = current.find((line) => lineKey(line) === key);
       if (existing) {
         return current.map((line) =>
-          line.productId === product.id
+          lineKey(line) === key
             ? { ...line, quantity: Math.min(99, line.quantity + 1) }
             : line,
         );
@@ -405,10 +434,10 @@ export default function App() {
     });
   }
 
-  function changeQuantity(productId: string, delta: number) {
+  function changeQuantity(key: string, delta: number) {
     setCart((current) =>
       current.flatMap((line) => {
-        if (line.productId !== productId) return [line];
+        if (lineKey(line) !== key) return [line];
         const quantity = line.quantity + delta;
         return quantity > 0 ? [{ ...line, quantity }] : [];
       }),
@@ -450,7 +479,7 @@ export default function App() {
         setCart(mergeCart(data.cart, cart));
         setFavorites([...new Set([...data.favorites, ...favorites])]);
       } else {
-        setCart(data.cart.map((item) => ({ productId: item.id, quantity: item.quantity })));
+        setCart(data.cart.map(fromAccountItem));
         setFavorites(data.favorites);
       }
       setAccountReady(true);
@@ -499,7 +528,7 @@ export default function App() {
       const order = await createPayPalOrder(
         sessionToken,
         { name: checkoutName.trim(), email: checkoutEmail.trim() },
-        cart.map((line) => ({ id: line.productId, size: 'M', quantity: line.quantity })),
+        cart.map(toOrderItem),
       );
       const redirectUrl = Linking.createURL('checkout-return');
       const result = await WebBrowser.openAuthSessionAsync(order.approvalUrl, redirectUrl);
@@ -624,7 +653,7 @@ export default function App() {
               <Text style={styles.trackingNote}>
                 {trackedStatus && !isOrderFinished(trackedStatus)
                   ? 'Updates automatically while the app is open.'
-                  : trackedStatus ? `${trackedStatus.currency} ${trackedStatus.total.toFixed(2)}` : ' '}
+                  : trackedStatus ? formatPrice(trackedStatus.total, trackedStatus.currency) : ' '}
               </Text>
             </View>
           ) : null}
@@ -782,16 +811,19 @@ export default function App() {
               {cartItems.length === 0 ? (
                 <Text style={styles.statusText}>Your order is empty.</Text>
               ) : (
-                cartItems.map(({ product, quantity }) => (
-                  <View key={product.id} style={styles.cartItem}>
+                cartItems.map(({ key, product, extras, unitPrice, quantity }) => (
+                  <View key={key} style={styles.cartItem}>
                     <Image source={{ uri: imageUri(product.image) }} style={styles.cartImage} />
                     <View style={styles.cartItemInfo}>
                       <Text style={styles.cartItemName}>{product.name}</Text>
-                      <Text style={styles.cartItemPrice}>{formatPrice(product.price * quantity)}</Text>
+                      {extras.length > 0 ? (
+                        <Text style={styles.cartItemExtras}>{extras.map((extra) => extra.name).join(' · ')}</Text>
+                      ) : null}
+                      <Text style={styles.cartItemPrice}>{formatPrice(unitPrice * quantity)}</Text>
                       <View style={styles.quantityControl}>
                         <Pressable
                           accessibilityLabel={`Remove one ${product.name}`}
-                          onPress={() => changeQuantity(product.id, -1)}
+                          onPress={() => changeQuantity(key, -1)}
                           style={styles.quantityButton}
                         >
                           <Text style={styles.quantityButtonText}>−</Text>
@@ -799,7 +831,7 @@ export default function App() {
                         <Text style={styles.quantityText}>{quantity}</Text>
                         <Pressable
                           accessibilityLabel={`Add one ${product.name}`}
-                          onPress={() => changeQuantity(product.id, 1)}
+                          onPress={() => changeQuantity(key, 1)}
                           style={styles.quantityButton}
                         >
                           <Text style={styles.quantityButtonText}>+</Text>
@@ -931,7 +963,7 @@ export default function App() {
                       <Text style={styles.cartItemName}>{new Date(order.createdAt).toLocaleDateString()}</Text>
                       <Text style={styles.checkoutNote}>{describeOrderStatus(order)}</Text>
                     </View>
-                    <Text style={styles.totalPrice}>{order.currency} {order.total.toFixed(2)}</Text>
+                    <Text style={styles.totalPrice}>{formatPrice(order.total, order.currency)}</Text>
                   </View>
                 ))}
                 {authMessage ? <Text style={styles.errorMessage}>{authMessage}</Text> : null}
@@ -1220,6 +1252,7 @@ const styles = StyleSheet.create({
   cartImage: { width: 76, height: 76, borderRadius: 12, backgroundColor: '#e9e5dd' },
   cartItemInfo: { flex: 1, justifyContent: 'center' },
   cartItemName: { color: colors.ink, fontSize: 13, fontWeight: '800' },
+  cartItemExtras: { marginTop: 2, color: colors.muted, fontSize: 11 },
   cartItemPrice: { marginTop: 4, color: colors.orange, fontSize: 12, fontWeight: '700' },
   quantityControl: {
     alignSelf: 'flex-start',

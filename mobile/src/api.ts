@@ -7,11 +7,14 @@ export type Product = {
   image: string;
   imageAlt: string;
   tag: string;
+  extras?: ProductExtra[];
 };
+export type ProductExtra = { id: string; name: string; price: number };
+export type OrderItem = { id: string; size: string; quantity: number; extras?: string[] };
 
 export type AccountUser = { id: string; email: string; createdAt: string };
 export type AccountData = {
-  cart: { id: string; size: string; quantity: number }[];
+  cart: OrderItem[];
   favorites: string[];
   updatedAt: string | null;
 };
@@ -73,6 +76,8 @@ export class ApiRequestError extends Error {
 
 export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001').replace(/\/+$/, '');
 export const IS_DEMO_BUILD = process.env.EXPO_PUBLIC_DEMO_MODE === 'true';
+// The shop's currency; keep it the same as CURRENCY in the server's .env.
+export const CURRENCY = (process.env.EXPO_PUBLIC_CURRENCY || 'NGN').trim().toUpperCase();
 export const ASSET_BASE_URL = (
   process.env.EXPO_PUBLIC_ASSET_URL || API_BASE_URL
 ).replace(/\/+$/, '');
@@ -167,7 +172,9 @@ export async function getAccountData(token: string): Promise<AccountData> {
       && typeof item.quantity === 'number'
       && Number.isSafeInteger(item.quantity)
       && item.quantity > 0
-      && item.quantity <= 99,
+      && item.quantity <= 99
+      && (item.extras === undefined
+        || (Array.isArray(item.extras) && item.extras.every((extra) => typeof extra === 'string'))),
   );
   const favorites = result.favorites.filter((id): id is string => typeof id === 'string');
   if (cart.length !== result.cart.length || favorites.length !== result.favorites.length) {
@@ -246,7 +253,7 @@ function readAccountOrder(order: unknown): AccountOrder | null {
 }
 
 export async function getCheckoutQuote(
-  items: { id: string; size: string; quantity: number }[],
+  items: OrderItem[],
 ): Promise<CheckoutQuote> {
   const result = await apiRequest('/api/checkout/quote', { method: 'POST', body: { items } });
   const numbers = ['subtotal', 'deliveryFee', 'tax', 'taxRate', 'total'] as const;
@@ -280,7 +287,7 @@ export async function getTrackedOrder(tracked: TrackedOrder, token: string | nul
 export async function createPayPalOrder(
   token: string | null,
   customer: { name: string; email: string },
-  items: { id: string; size: string; quantity: number }[],
+  items: OrderItem[],
 ): Promise<MobileOrder> {
   const result = await apiRequest('/api/paypal/orders', {
     method: 'POST',
@@ -347,8 +354,16 @@ function isProduct(value: unknown): value is Product {
     'imageAlt' in value &&
     typeof value.imageAlt === 'string' &&
     'tag' in value &&
-    typeof value.tag === 'string'
+    typeof value.tag === 'string' &&
+    (!('extras' in value) || (Array.isArray(value.extras) && value.extras.every(isProductExtra)))
   );
+}
+
+function isProductExtra(value: unknown): value is ProductExtra {
+  return typeof value === 'object' && value !== null
+    && 'id' in value && typeof value.id === 'string'
+    && 'name' in value && typeof value.name === 'string'
+    && 'price' in value && typeof value.price === 'number' && Number.isFinite(value.price);
 }
 
 export async function getProducts(): Promise<Product[]> {
