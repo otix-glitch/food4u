@@ -318,10 +318,10 @@ in both places.
 and the API from one free web service. To deploy, connect the repository to
 Render and create a Blueprint instance.
 
-The Blueprint also adds the custom domains `food4u.site` and `www.food4u.site`
+The Blueprint also adds the custom domains `food4u.shop` and `www.food4u.shop`
 (`www` redirects to the main domain). To make them work, add the DNS records
 that Render shows under **Settings → Custom Domains** at the domain registrar:
-usually an `A` record for `food4u.site` pointing to Render's IP address and a
+usually an `A` record for `food4u.shop` pointing to Render's IP address and a
 `CNAME` record for `www` pointing to the service's `onrender.com` address.
 Render then issues a free HTTPS certificate. DNS changes can take a few minutes
 to a few hours to spread.
