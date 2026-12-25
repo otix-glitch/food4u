@@ -1,18 +1,16 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
-import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import Database from 'better-sqlite3';
 import nodemailer from 'nodemailer';
 import * as oidc from 'openid-client';
 import { products } from './server/catalog.js';
+import { openStore } from './server/store.js';
+import { waitUntil } from '@vercel/functions';
 
-const defaultOrdersFile = resolve(dirname(fileURLToPath(import.meta.url)), 'data', 'orders.json');
-const defaultAuthFile = resolve(dirname(fileURLToPath(import.meta.url)), 'data', 'auth.json');
-const defaultDatabaseFile = resolve(dirname(fileURLToPath(import.meta.url)), 'data', 'accounts.sqlite');
+const defaultDataDirectory = resolve(dirname(fileURLToPath(import.meta.url)), 'data', 'database');
 const defaultStaticDirectory = resolve(dirname(fileURLToPath(import.meta.url)), 'dist');
 const validSizes = new Set(['XS', 'S', 'M', 'L', 'XL']);
 const maxRequestBytes = 16 * 1024;
@@ -37,6 +35,10 @@ const maxMoneyAmount = 10_000_000;
 const paypalCurrencies = new Set(['AUD', 'BRL', 'CAD', 'CNY', 'CZK', 'DKK', 'EUR', 'HKD', 'HUF', 'ILS', 'JPY', 'MYR', 'MXN', 'TWD', 'NZD', 'NOK', 'PHP', 'PLN', 'GBP', 'SGD', 'SEK', 'CHF', 'THB', 'USD']);
 const eventStreamLifetimeMilliseconds = 15 * 60 * 1000;
 const eventStreamHeartbeatMilliseconds = 25 * 1000;
+// Vercel ends a function after its maximum duration (300 seconds here), so streams there close
+// sooner and the browser reconnects.
+const vercelEventStreamLifetimeMilliseconds = 240 * 1000;
+const sharedOrderPollMilliseconds = 3000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const scrypt = promisify(scryptCallback);
 
@@ -305,7 +307,7 @@ function itemLabel(item) {
 	return extras.length ? `${item.name} (${extras.map((extra) => extra.name).join(', ')})` : item.name;
 }
 
-function validateOrder(payload, menu, pricing, findPromo) {
+async function validateOrder(payload, menu, pricing, findPromo) {
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new ApiError(400, 'Order details are required.');
 	}
@@ -321,7 +323,7 @@ function validateOrder(payload, menu, pricing, findPromo) {
 		throw new ApiError(400, 'A valid email address is required.');
 	}
 	const promoCode = normalizePromoCode(payload.promoCode);
-	const promo = promoCode ? findPromo(promoCode) : null;
+	const promo = promoCode ? await findPromo(promoCode) : null;
 	if (promoCode && !promo) throw new PromoError('That promo code isn’t valid.');
 	return {
 		customer: { name, email },
@@ -465,30 +467,6 @@ function getCapture(orderDetails, orderId) {
 	return { orderDetails, purchaseUnit, capture };
 }
 
-async function loadJsonArray(filePath, description) {
-	try {
-		const contents = await readFile(filePath, 'utf8');
-		const records = JSON.parse(contents);
-		if (!Array.isArray(records)) throw new Error(`${description} store must contain a JSON array.`);
-		return records;
-	} catch (error) {
-		if (error.code === 'ENOENT') return [];
-		throw error;
-	}
-}
-
-async function persistJsonArray(filePath, records) {
-	await mkdir(dirname(filePath), { recursive: true });
-	const temporaryFile = `${filePath}.${randomUUID()}.tmp`;
-	try {
-		await writeFile(temporaryFile, JSON.stringify(records, null, 2), { flag: 'wx', mode: 0o600 });
-		await rename(temporaryFile, filePath);
-	} catch (error) {
-		await rm(temporaryFile, { force: true });
-		throw error;
-	}
-}
-
 function getCookie(request, name) {
 	for (const part of (request.headers.cookie ?? '').split(';')) {
 		const separator = part.indexOf('=');
@@ -498,7 +476,7 @@ function getCookie(request, name) {
 	return '';
 }
 
-export function createServer({ ordersFile = defaultOrdersFile, authFile = defaultAuthFile, databaseFile = defaultDatabaseFile, staticDirectory = defaultStaticDirectory, env = process.env, fetchImpl = globalThis.fetch, deliverPasswordResetEmail, deliverEmail, oauthClient = oidc } = {}) {
+export function createServer({ dataDirectory = defaultDataDirectory, databaseUrl = process.env.DATABASE_URL, store: sharedStore, staticDirectory = defaultStaticDirectory, env = process.env, fetchImpl = globalThis.fetch, deliverPasswordResetEmail, deliverEmail, oauthClient = oidc } = {}) {
 	const pricing = {
 		deliveryFeeCents: parseMoneySetting('DELIVERY_FEE', env.DELIVERY_FEE),
 		freeDeliveryThresholdCents: parseMoneySetting('FREE_DELIVERY_THRESHOLD', env.FREE_DELIVERY_THRESHOLD),
@@ -508,42 +486,20 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	if (whatsappNumber && !/^[1-9]\d{7,14}$/.test(whatsappNumber)) {
 		throw new Error('WHATSAPP_NUMBER must be a phone number in international format, such as +2348012345678.');
 	}
-	mkdirSync(dirname(databaseFile), { recursive: true });
-	const databaseFileDescriptor = openSync(databaseFile, 'a', 0o600);
-	closeSync(databaseFileDescriptor);
-	const accountDatabase = new Database(databaseFile);
-	accountDatabase.pragma('journal_mode = WAL');
-	accountDatabase.pragma('synchronous = FULL');
-	accountDatabase.exec(`
-		CREATE TABLE IF NOT EXISTS account_data (
-			user_id TEXT PRIMARY KEY,
-			cart_json TEXT NOT NULL DEFAULT '[]',
-			favorites_json TEXT NOT NULL DEFAULT '[]',
-			updated_at TEXT
-		)
-	`);
-	accountDatabase.exec(`
-		CREATE TABLE IF NOT EXISTS menu_overrides (
-			product_id TEXT PRIMARY KEY,
-			price_cents INTEGER,
-			available INTEGER NOT NULL DEFAULT 1,
-			updated_at TEXT
-		)
-	`);
-	accountDatabase.exec(`
-		CREATE TABLE IF NOT EXISTS promo_codes (
-			code TEXT PRIMARY KEY,
-			kind TEXT NOT NULL,
-			amount INTEGER NOT NULL DEFAULT 0,
-			min_subtotal_cents INTEGER NOT NULL DEFAULT 0,
-			max_uses INTEGER,
-			uses INTEGER NOT NULL DEFAULT 0,
-			expires_at TEXT,
-			active INTEGER NOT NULL DEFAULT 1,
-			created_at TEXT NOT NULL
-		)
-	`);
-	chmodSync(databaseFile, 0o600);
+	if (env.VERCEL && !databaseUrl && !sharedStore) {
+		throw new Error('DATABASE_URL must be set on Vercel. Connect a Postgres database such as Neon to the project.');
+	}
+	// The database opens on the first request, so a misconfigured setting above still fails fast.
+	// A store passed in by the caller is shared with other servers and stays open on close.
+	let storePromise = sharedStore ? Promise.resolve(sharedStore) : null;
+	const getStore = () => {
+		storePromise ??= openStore({ databaseUrl, dataDirectory }).catch((error) => {
+			storePromise = null;
+			throw error;
+		});
+		return storePromise;
+	};
+	const query = async (text, params) => (await getStore()).query(text, params);
 	// Promo amounts are a whole percentage for percent codes and cents for fixed codes.
 	const promoFromRow = (row) => row ? {
 		code: row.code,
@@ -553,67 +509,60 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		maxUses: row.max_uses,
 		uses: row.uses,
 		expiresAt: row.expires_at,
-		active: row.active === 1,
+		active: row.active === true,
 		createdAt: row.created_at
 	} : null;
-	const getPromoStatement = accountDatabase.prepare('SELECT * FROM promo_codes WHERE code = ?');
-	const listPromosStatement = accountDatabase.prepare('SELECT * FROM promo_codes ORDER BY created_at DESC');
-	const createPromoStatement = accountDatabase.prepare(`
-		INSERT OR IGNORE INTO promo_codes (code, kind, amount, min_subtotal_cents, max_uses, expires_at, active, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-	`);
-	const setPromoActiveStatement = accountDatabase.prepare('UPDATE promo_codes SET active = ? WHERE code = ?');
-	const deletePromoStatement = accountDatabase.prepare('DELETE FROM promo_codes WHERE code = ?');
+	const findPromo = async (code) => promoFromRow((await query('SELECT * FROM promo_codes WHERE code = $1', [code]))[0]);
+	const listPromos = async () => (await query('SELECT * FROM promo_codes ORDER BY created_at DESC')).map(promoFromRow);
+	const createPromo = async (values) => (await query(`
+		INSERT INTO promo_codes (code, kind, amount, min_subtotal_cents, max_uses, expires_at, active, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
+		ON CONFLICT (code) DO NOTHING RETURNING code
+	`, values)).length;
+	const setPromoActive = (active, code) => query('UPDATE promo_codes SET active = $1 WHERE code = $2', [active, code]);
+	const deletePromo = (code) => query('DELETE FROM promo_codes WHERE code = $1', [code]);
 	// Claims one use only while the code still has one left, so two last-minute orders can't both win.
-	const claimPromoUseStatement = accountDatabase.prepare(`
+	const claimPromoUse = async (code) => (await query(`
 		UPDATE promo_codes SET uses = uses + 1
-		WHERE code = ? AND active = 1 AND (max_uses IS NULL OR uses < max_uses)
-	`);
-	const countPromoUseStatement = accountDatabase.prepare('UPDATE promo_codes SET uses = uses + 1 WHERE code = ?');
-	const findPromo = (code) => promoFromRow(getPromoStatement.get(code));
-	const listMenuOverridesStatement = accountDatabase.prepare(
-		'SELECT product_id, price_cents, available FROM menu_overrides'
-	);
-	const saveMenuOverrideStatement = accountDatabase.prepare(`
+		WHERE code = $1 AND active AND (max_uses IS NULL OR uses < max_uses)
+		RETURNING code
+	`, [code])).length;
+	const countPromoUse = (code) => query('UPDATE promo_codes SET uses = uses + 1 WHERE code = $1', [code]);
+	const saveMenuOverride = (productId, priceCents, available, updatedAt) => query(`
 		INSERT INTO menu_overrides (product_id, price_cents, available, updated_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(product_id) DO UPDATE SET
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (product_id) DO UPDATE SET
 			price_cents = excluded.price_cents,
 			available = excluded.available,
 			updated_at = excluded.updated_at
-	`);
+	`, [productId, priceCents, available, updatedAt]);
 	// The catalog file is the base menu; admins can override each dish's price and availability.
-	const getMenu = () => {
-		const overrides = new Map(listMenuOverridesStatement.all().map((row) => [row.product_id, row]));
+	const getMenu = async () => {
+		const rows = await query('SELECT product_id, price_cents, available FROM menu_overrides');
+		const overrides = new Map(rows.map((row) => [row.product_id, row]));
 		return products.map((product) => {
 			const override = overrides.get(product.id);
 			return {
 				...product,
 				price: Number.isSafeInteger(override?.price_cents) ? override.price_cents / 100 : product.price,
 				basePrice: product.price,
-				available: override ? override.available === 1 : true
+				available: override ? override.available === true : true
 			};
 		});
 	};
 	const publicProduct = ({ basePrice, available, ...product }) => product;
-	const getAccountDataStatement = accountDatabase.prepare(
-		'SELECT cart_json, favorites_json, updated_at FROM account_data WHERE user_id = ?'
-	);
-	const createAccountDataStatement = accountDatabase.prepare(
-		'INSERT OR IGNORE INTO account_data (user_id) VALUES (?)'
-	);
-	const saveAccountDataStatement = accountDatabase.prepare(`
+	const saveAccountData = (userId, cartJson, favoritesJson, updatedAt) => query(`
 		INSERT INTO account_data (user_id, cart_json, favorites_json, updated_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (user_id) DO UPDATE SET
 			cart_json = excluded.cart_json,
 			favorites_json = excluded.favorites_json,
 			updated_at = excluded.updated_at
-	`);
-	const ensureAccountData = (userId) => createAccountDataStatement.run(userId);
-	const loadAccountData = (userId) => {
-		ensureAccountData(userId);
-		const data = getAccountDataStatement.get(userId);
+	`, [userId, cartJson, favoritesJson, updatedAt]);
+	const ensureAccountData = (userId) => query('INSERT INTO account_data (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', [userId]);
+	const loadAccountData = async (userId) => {
+		await ensureAccountData(userId);
+		const [data] = await query('SELECT cart_json, favorites_json, updated_at FROM account_data WHERE user_id = $1', [userId]);
 		return {
 			cart: JSON.parse(data.cart_json),
 			favorites: JSON.parse(data.favorites_json),
@@ -737,20 +686,19 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	// Email is sent after the response so a slow mail server never delays a customer.
 	function queueEmail(message, description) {
 		if (!orderEmailEnabled() || !message.to) return;
-		setImmediate(() => {
-			void (async () => {
-				try {
-					if (deliverEmail) await deliverEmail(message);
-					else await smtpTransport.sendMail({ from: smtpFrom, ...message });
-				} catch (error) {
-					console.error(`Could not send the ${description} email:`, {
-						code: error.code,
-						command: error.command,
-						responseCode: error.responseCode
-					});
-				}
-			})();
+		const sending = new Promise((resolveSend) => setImmediate(resolveSend)).then(async () => {
+			try {
+				if (deliverEmail) await deliverEmail(message);
+				else await smtpTransport.sendMail({ from: smtpFrom, ...message });
+			} catch (error) {
+				console.error(`Could not send the ${description} email:`, {
+					code: error.code,
+					command: error.command,
+					responseCode: error.responseCode
+				});
+			}
 		});
+		keepAlive(sending);
 	}
 
 	function emailNewOrder(order, request, trackingToken) {
@@ -876,12 +824,31 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 	};
 	const authRateLimits = new Map();
 	const orderRateLimits = new Map();
-	const oauthTransactions = new Map();
-	let writeQueue = Promise.resolve();
+	const oauthTransactionLifetimeMilliseconds = 10 * 60 * 1000;
+	const oauthTransactions = {
+		async set(state, transaction) {
+			await query('DELETE FROM oauth_transactions WHERE created_at < now() - make_interval(secs => $1)', [oauthTransactionLifetimeMilliseconds / 1000]);
+			await query('INSERT INTO oauth_transactions (state, data) VALUES ($1, $2::jsonb)', [state, JSON.stringify(transaction)]);
+		},
+		// Reading a transaction also removes it, so each sign-in state works once.
+		async take(state) {
+			const [row] = await query(
+				'DELETE FROM oauth_transactions WHERE state = $1 AND created_at >= now() - make_interval(secs => $2) RETURNING data',
+				[state, oauthTransactionLifetimeMilliseconds / 1000]
+			);
+			return row?.data ?? null;
+		},
+		delete: (state) => query('DELETE FROM oauth_transactions WHERE state = $1', [state])
+	};
 	let accessToken = '';
 	let accessTokenExpiresAt = 0;
 	let accessTokenRequest = null;
 	const eventStreams = new Set();
+	// Vercel's own x-real-ip header names the visitor; elsewhere the socket address does.
+	const clientAddress = (request) => (env.VERCEL && request.headers['x-real-ip']) || request.socket.remoteAddress || 'unknown';
+	// On Vercel, work that finishes after the response (emails) must be registered with waitUntil;
+	// elsewhere waitUntil does nothing and the promise simply runs.
+	const keepAlive = (promise) => waitUntil(promise);
 
 	function sendEvent(response, event, data) {
 		response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -903,8 +870,9 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		response.write('retry: 5000\n\n');
 		const stream = { response, ...subscriber };
 		eventStreams.add(stream);
+		watchSharedOrders();
 		const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), eventStreamHeartbeatMilliseconds);
-		const lifetime = setTimeout(() => response.end(), eventStreamLifetimeMilliseconds);
+		const lifetime = setTimeout(() => response.end(), env.VERCEL ? vercelEventStreamLifetimeMilliseconds : eventStreamLifetimeMilliseconds);
 		heartbeat.unref();
 		lifetime.unref();
 		response.on('close', () => {
@@ -915,7 +883,46 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		return stream;
 	}
 
+	// With a shared database (Vercel), an order can change on another server instance. While any
+	// live stream is open here, this instance checks the database every few seconds and forwards
+	// orders it has not already sent.
+	const sentOrderVersions = new Map();
+	let orderPoll = null;
+	let orderPollSince = null;
+	async function pollOrderChanges() {
+		try {
+			const store = await getStore();
+			orderPollSince ??= await store.now();
+			const rows = await store.changedSince('orders', orderPollSince);
+			for (const row of rows) {
+				if (row.updated_at > orderPollSince) orderPollSince = row.updated_at;
+				broadcastOrder(row.data);
+			}
+		} catch (error) {
+			console.error('Could not check for order updates:', error.message);
+		}
+	}
+	function watchSharedOrders() {
+		if (!databaseUrl || orderPoll) return;
+		orderPoll = setInterval(() => {
+			if (eventStreams.size === 0) {
+				clearInterval(orderPoll);
+				orderPoll = null;
+				orderPollSince = null;
+				sentOrderVersions.clear();
+				return;
+			}
+			void pollOrderChanges();
+		}, sharedOrderPollMilliseconds);
+		orderPoll.unref();
+		void pollOrderChanges();
+	}
+
 	function broadcastOrder(order) {
+		const version = JSON.stringify(order);
+		if (sentOrderVersions.get(order.id) === version) return;
+		sentOrderVersions.set(order.id, version);
+		if (sentOrderVersions.size > 5000) sentOrderVersions.delete(sentOrderVersions.keys().next().value);
 		for (const stream of eventStreams) {
 			if (stream.admin) sendEvent(stream.response, 'order', adminView(order));
 			else if ((stream.userId && stream.userId === order.userId) || stream.orderId === order.id) {
@@ -924,27 +931,12 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		}
 	}
 
-	async function mutateJsonArray(filePath, update, description) {
-		const previousWrite = writeQueue;
-		let releaseWrite;
-		writeQueue = new Promise((resolveWrite) => { releaseWrite = resolveWrite; });
-		await previousWrite;
-		try {
-			const records = await loadJsonArray(filePath, description);
-			const result = await update(records);
-			if (result?.changed) await persistJsonArray(filePath, records);
-			return result?.value;
-		} finally {
-			releaseWrite();
-		}
-	}
-
 	async function mutateOrders(update) {
-		return mutateJsonArray(ordersFile, update, 'Order');
+		return (await getStore()).mutateCollection('orders', update);
 	}
 
 	async function mutateUsers(update) {
-		return mutateJsonArray(authFile, update, 'Account');
+		return (await getStore()).mutateCollection('users', update);
 	}
 
 	function validateSameOrigin(request) {
@@ -974,7 +966,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 
 	function enforceRateLimit(limits, request, response, maximum, message) {
 		const now = Date.now();
-		const key = request.socket.remoteAddress ?? 'unknown';
+		const key = clientAddress(request);
 		let state = limits.get(key);
 		if (!state || state.resetAt <= now) state = { count: 0, resetAt: now + 15 * 60 * 1000 };
 		state.count += 1;
@@ -1082,7 +1074,6 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				createdAt: new Date().toISOString()
 			};
 			records.push(created);
-			ensureAccountData(created.id);
 			return { changed: true, value: created };
 		});
 	}
@@ -1388,11 +1379,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				const nonce = oauthClient.randomNonce();
 				const codeVerifier = oauthClient.randomPKCECodeVerifier();
 				const codeChallenge = await oauthClient.calculatePKCECodeChallenge(codeVerifier);
-				const now = Date.now();
-				for (const [savedState, transaction] of oauthTransactions) {
-					if (transaction.createdAt < now - 10 * 60 * 1000) oauthTransactions.delete(savedState);
-				}
-				oauthTransactions.set(state, { provider, nonce, codeVerifier, createdAt: now });
+				await oauthTransactions.set(state, { provider, nonce, codeVerifier, createdAt: Date.now() });
 				let authorizationUrl;
 				try {
 					const redirectUri = new URL(`/api/auth/${provider}/callback`, authAppOrigin).toString();
@@ -1409,7 +1396,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 						prompt: 'select_account'
 					});
 				} catch (error) {
-					oauthTransactions.delete(state);
+					await oauthTransactions.delete(state);
 					console.error('Could not initialize OAuth sign-in:', { provider, code: error.code });
 					redirectToStore(response, { authError: 'oauth_failed' });
 					return;
@@ -1436,16 +1423,15 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				const provider = oauthCallbackMatch[1];
 				const state = url.searchParams.get('state') ?? '';
 				const cookieState = getCookie(request, `dd_oauth_${provider}`);
-				const transaction = oauthTransactions.get(state);
 				const statesMatch = state.length === cookieState.length
 					&& state.length > 0
 					&& timingSafeEqual(Buffer.from(state), Buffer.from(cookieState));
+				const transaction = statesMatch ? await oauthTransactions.take(state) : null;
 				if (!statesMatch || !transaction || transaction.provider !== provider) {
 					clearOAuthStateCookie(response, provider);
 					redirectToStore(response, { authError: 'oauth_failed' });
 					return;
 				}
-				oauthTransactions.delete(state);
 				if (url.searchParams.has('error')) {
 					clearOAuthStateCookie(response, provider);
 					redirectToStore(response, { authError: 'oauth_cancelled' });
@@ -1534,8 +1520,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					sendJson(response, 200, {
 						message: 'If that email belongs to an account, you may receive a password reset link shortly.'
 					});
-					setImmediate(() => {
-						void (async () => {
+					keepAlive(new Promise((resolveSend) => setImmediate(resolveSend)).then(async () => {
 							try {
 								if (deliverPasswordResetEmail) {
 									await deliverPasswordResetEmail({
@@ -1569,8 +1554,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 									responseCode: error.responseCode
 								});
 							}
-						})();
-					});
+					}));
 					return;
 				}
 				sendJson(response, 200, {
@@ -1649,7 +1633,6 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 						passwordHash,
 						createdAt: new Date().toISOString()
 					});
-					ensureAccountData(userId);
 					return { changed: true, value: true };
 				});
 				if (!created) throw new ApiError(409, 'An account with this email already exists.');
@@ -1704,7 +1687,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			}
 			if (request.method === 'GET' && url.pathname === '/api/account/data') {
 				const { user } = await getAuthenticatedUser(request);
-				sendJson(response, 200, loadAccountData(user.id));
+				sendJson(response, 200, await loadAccountData(user.id));
 				return;
 			}
 			if (request.method === 'PUT' && url.pathname === '/api/account/data') {
@@ -1714,7 +1697,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				if (payload?.userId !== user.id) throw new ApiError(403, 'Account data does not match the signed-in account.');
 				const data = validateAccountData(payload);
 				const updatedAt = new Date().toISOString();
-				saveAccountDataStatement.run(user.id, JSON.stringify(data.cart), JSON.stringify(data.favorites), updatedAt);
+				await saveAccountData(user.id, JSON.stringify(data.cart), JSON.stringify(data.favorites), updatedAt);
 				sendJson(response, 200, { ...data, updatedAt });
 				return;
 			}
@@ -1813,14 +1796,14 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			}
 			if (request.method === 'GET' && url.pathname === '/api/admin/menu') {
 				await requireAdmin(request);
-				sendJson(response, 200, { menu: getMenu(), currency: paypalCurrency });
+				sendJson(response, 200, { menu: await getMenu(), currency: paypalCurrency });
 				return;
 			}
 			const adminMenuMatch = url.pathname.match(/^\/api\/admin\/menu\/([^/]+)$/);
 			if (request.method === 'PATCH' && adminMenuMatch) {
 				validateSameOrigin(request);
 				await requireAdmin(request);
-				const current = getMenu().find((product) => product.id === adminMenuMatch[1]);
+				const current = (await getMenu()).find((product) => product.id === adminMenuMatch[1]);
 				if (!current) throw new ApiError(404, 'Dish not found.');
 				const payload = await readJson(request);
 				if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -1840,24 +1823,24 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					if (typeof payload.available !== 'boolean') throw new ApiError(400, 'Availability must be true or false.');
 					available = payload.available;
 				}
-				saveMenuOverrideStatement.run(current.id, priceCents, available ? 1 : 0, new Date().toISOString());
-				sendJson(response, 200, { product: getMenu().find((product) => product.id === current.id) });
+				await saveMenuOverride(current.id, priceCents, available, new Date().toISOString());
+				sendJson(response, 200, { product: (await getMenu()).find((product) => product.id === current.id) });
 				return;
 			}
 			if (request.method === 'GET' && url.pathname === '/api/admin/promos') {
 				await requireAdmin(request);
-				sendJson(response, 200, { promos: listPromosStatement.all().map((row) => adminPromoView(promoFromRow(row))), currency: paypalCurrency });
+				sendJson(response, 200, { promos: (await listPromos()).map(adminPromoView), currency: paypalCurrency });
 				return;
 			}
 			if (request.method === 'POST' && url.pathname === '/api/admin/promos') {
 				validateSameOrigin(request);
 				await requireAdmin(request);
 				const promo = validatePromoInput(await readJson(request));
-				const created = createPromoStatement.run(
+				const created = await createPromo([
 					promo.code, promo.kind, promo.amount, promo.minSubtotalCents, promo.maxUses, promo.expiresAt, new Date().toISOString()
-				);
-				if (created.changes === 0) throw new ApiError(409, `The code ${promo.code} already exists.`);
-				sendJson(response, 201, { promo: adminPromoView(findPromo(promo.code)) });
+				]);
+				if (created === 0) throw new ApiError(409, `The code ${promo.code} already exists.`);
+				sendJson(response, 201, { promo: adminPromoView(await findPromo(promo.code)) });
 				return;
 			}
 			const adminPromoMatch = url.pathname.match(/^\/api\/admin\/promos\/([^/]+)$/);
@@ -1866,16 +1849,16 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				await requireAdmin(request);
 				let code;
 				try { code = normalizePromoCode(decodeURIComponent(adminPromoMatch[1])); } catch { code = ''; }
-				if (!findPromo(code)) throw new ApiError(404, 'Promo code not found.');
+				if (!(await findPromo(code))) throw new ApiError(404, 'Promo code not found.');
 				if (request.method === 'DELETE') {
-					deletePromoStatement.run(code);
+					await deletePromo(code);
 					sendJson(response, 200, { deleted: code });
 					return;
 				}
 				const payload = await readJson(request);
 				if (typeof payload?.active !== 'boolean') throw new ApiError(400, 'Send active: true or false.');
-				setPromoActiveStatement.run(payload.active ? 1 : 0, code);
-				sendJson(response, 200, { promo: adminPromoView(findPromo(code)) });
+				await setPromoActive(Boolean(payload.active), code);
+				sendJson(response, 200, { promo: adminPromoView(await findPromo(code)) });
 				return;
 			}
 			if (request.method === 'POST' && url.pathname === '/api/orders') {
@@ -1883,9 +1866,9 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				validateSameOrigin(request);
 				enforceRateLimit(orderRateLimits, request, response, 5, 'Too many orders from this connection. Please wait a few minutes and try again.');
 				const payload = await readJson(request);
-				const validated = validateOrder(payload, getMenu(), pricing, findPromo);
+				const validated = await validateOrder(payload, await getMenu(), pricing, findPromo);
 				const delivery = validateDeliveryDetails(payload.customer);
-				if (validated.promoCode && claimPromoUseStatement.run(validated.promoCode).changes === 0) {
+				if (validated.promoCode && (await claimPromoUse(validated.promoCode)) === 0) {
 					throw new PromoError('That promo code has just been used up.');
 				}
 				const user = hasSessionCredentials(request) ? (await getAuthenticatedUser(request)).user : null;
@@ -1919,15 +1902,15 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				let quote;
 				let promoError = '';
 				try {
-					const promo = promoCode ? findPromo(promoCode) : null;
+					const promo = promoCode ? await findPromo(promoCode) : null;
 					if (promoCode && !promo) throw new PromoError('That promo code isn’t valid.');
-					quote = priceItems(payload?.items, getMenu(), pricing, promo);
+					quote = priceItems(payload?.items, await getMenu(), pricing, promo);
 				} catch (error) {
 					if (!(error instanceof PromoError)) throw error;
 					promoError = error.message;
-					quote = priceItems(payload?.items, getMenu(), pricing);
+					quote = priceItems(payload?.items, await getMenu(), pricing);
 				}
-				const appliedPromo = quote.promoCode ? findPromo(quote.promoCode) : null;
+				const appliedPromo = quote.promoCode ? await findPromo(quote.promoCode) : null;
 				sendJson(response, 200, {
 					currency: paypalCurrency,
 					subtotal: quote.subtotal,
@@ -1948,7 +1931,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 				if (category && category !== 'all' && !menuCategories.includes(category)) {
 					throw new ApiError(400, 'Choose a valid menu category or all.');
 				}
-				const result = getMenu().filter((product) => {
+				const result = (await getMenu()).filter((product) => {
 					const matchesCategory = !category || category === 'all' || product.category === category;
 					const matchesSearch = !search || `${product.name} ${product.detail}`.toLowerCase().includes(search);
 					return product.available && matchesCategory && matchesSearch;
@@ -1967,7 +1950,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 			}
 			if (request.method === 'POST' && url.pathname === '/api/paypal/orders') {
 				if (!paypalEnabled) throw new ApiError(503, 'PayPal checkout is not configured.');
-				const validated = validateOrder(await readJson(request), getMenu(), pricing, findPromo);
+				const validated = await validateOrder(await readJson(request), await getMenu(), pricing, findPromo);
 				if (validated.total < 0.01) {
 					throw new ApiError(400, 'PayPal can’t take a free order. Choose pay on delivery instead.');
 				}
@@ -2077,7 +2060,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 					return { value: current };
 				});
 				broadcastOrder(updatedOrder);
-				if (becamePaid && updatedOrder.promoCode) countPromoUseStatement.run(updatedOrder.promoCode);
+				if (becamePaid && updatedOrder.promoCode) await countPromoUse(updatedOrder.promoCode);
 				if (becamePaid) emailNewOrder(updatedOrder, request, '');
 				sendJson(response, 200, {
 					status: updatedOrder.status,
@@ -2145,7 +2128,7 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 						console.error(`Verified PayPal webhook refers to an unknown order ${paypalOrderId}.`);
 					}
 					if (updatedOrder && webhookChanged) broadcastOrder(updatedOrder);
-					if (updatedOrder && webhookBecamePaid && updatedOrder.promoCode) countPromoUseStatement.run(updatedOrder.promoCode);
+					if (updatedOrder && webhookBecamePaid && updatedOrder.promoCode) await countPromoUse(updatedOrder.promoCode);
 					if (updatedOrder && webhookBecamePaid) emailNewOrder(updatedOrder, null, '');
 				}
 				sendJson(response, 200, { received: true });
@@ -2169,7 +2152,10 @@ export function createServer({ ordersFile = defaultOrdersFile, authFile = defaul
 		for (const stream of eventStreams) stream.response.end();
 		return closeServer(callback);
 	};
-	server.on('close', () => accountDatabase.close());
+	server.on('close', () => {
+		if (storePromise && !sharedStore) void storePromise.then((store) => store.close()).catch(() => {});
+	});
+	server.store = getStore;
 	return server;
 }
 

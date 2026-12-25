@@ -38,6 +38,8 @@ iOS.
 - [Kitchen dashboard](#kitchen-dashboard)
 - [Live order tracking](#live-order-tracking)
 - [Testing on other devices](#testing-on-other-devices)
+- [Storage](#storage)
+- [Deploy on Vercel](#deploy-on-vercel)
 - [Deploy a public preview](#deploy-a-public-preview)
 - [Mobile app](#mobile-app-android-and-ios)
 - [API reference](#api-reference)
@@ -87,11 +89,15 @@ npm run dev    # Storefront on http://localhost:5173 (proxies /api to the API)
 ├── src/tracking.js     Order tracking screen and its illustrations
 ├── server.js           API server: auth, account data, orders, PayPal, static files
 ├── server/catalog.js   Menu catalog served by /api/products
+├── server/store.js     Postgres storage (Neon on Vercel, embedded PGlite locally)
+├── api/index.js        Vercel entry point that runs server.js as a function
+├── scripts/            One-off tools, such as importing older data files
 ├── server.test.js      API tests (node --test)
 ├── public/             Static assets: menu photos, favicon
-├── data/               Runtime data (git-ignored): accounts, sessions, orders
+├── data/               Local database and older data files (git-ignored)
 ├── mobile/             Expo app for Android and iOS
 ├── render.yaml         Render Blueprint for the public preview
+├── vercel.json         Vercel build, function and routing settings
 └── vite.config.js      Dev server config and /api proxy
 ```
 
@@ -134,7 +140,7 @@ Accounts are self-hosted. No Supabase or other identity provider is needed.
 - Passwords must be at least 12 characters and are stored only as salted scrypt hashes.
 - Sessions use a random `HttpOnly`, `SameSite=Strict` cookie and last up to seven days. Signing in replaces the account's previous session.
 - Email addresses are not verified at sign-up.
-- Credentials and reset tokens are stored in `data/auth.json`. Per-user cart and favorites are stored in `data/accounts.sqlite`. Both files are git-ignored.
+- Accounts, password hashes, sessions, reset tokens, carts and favorites are stored in the database (see [Storage](#storage)).
 
 This storage is meant for development and testing. Before you open
 registration to real customers, move it to a durable, access-controlled
@@ -191,7 +197,7 @@ How checkout works:
 - The PayPal JavaScript SDK collects payment details in the browser. The client secret never leaves the server.
 - The server builds each order from catalog prices, not prices sent by the client, and captures it only after the customer approves.
 - Checkout charges the item subtotal plus any [delivery fee and tax](#delivery-fees-and-tax) you configure.
-- Orders are stored in `data/orders.json` (git-ignored). This file holds customer contact and shipping details, so treat it as sensitive.
+- Orders are stored in the database. They hold customer contact and delivery details, so treat the database as sensitive.
 
 **Going live:** set `PAYPAL_ENV=live` and use live credentials from a PayPal
 Business account. Before you switch, confirm with PayPal that the business's
@@ -271,7 +277,7 @@ The dashboard at **`/admin`** (`/admin.html` while running `npm run dev`) is for
 
 - **Orders:** paid orders appear as cards with the customer's name, email, delivery address, items, and totals. One button moves each order to its next step: *Start preparing* → *Send out for delivery* → *Mark delivered*. Orders can also be cancelled, which asks for confirmation first. New orders appear live with a notification. Filters show active orders, all paid orders, orders awaiting payment, or everything.
 - **Promo codes:** create, pause, and delete discount codes, and see how often each was used. See [Promo codes](#promo-codes).
-- **Menu:** change any dish's price, or take it off the menu. Hidden dishes disappear from the storefront and the app, and orders that include them are refused. Changes apply to new orders straight away. They're saved in `data/accounts.sqlite`; the default menu in `server/catalog.js` is left unchanged.
+- **Menu:** change any dish's price, or take it off the menu. Hidden dishes disappear from the storefront and the app, and orders that include them are refused. Changes apply to new orders straight away. They're saved in the database; the default menu in `server/catalog.js` is left unchanged.
 
 To give someone access:
 
@@ -294,7 +300,7 @@ Guests follow their order with a random tracking token that the server returns w
 
 On the website, the tracking screen shows an illustration for each step (receipt, chef at the stove, rider on a scooter, bag at the door), the estimated arrival time, a timeline with the time of each step, and the order details. A floating **Track your order** button stays on the page until the order is delivered, and customers get a pop-up when the status changes. Signed-in customers can reopen any order from their account with **Track live**.
 
-Live connections are held in the API process. Like OAuth state, they need a single API instance, or a shared pub/sub service if you run several.
+Live connections are held in the API process. When the server uses a shared database (`DATABASE_URL`, as on Vercel), each instance with open connections also checks the database every 3 seconds for orders changed elsewhere, so updates reach customers whichever instance they're connected to. On Vercel a connection lasts up to 4 minutes, then the browser reconnects by itself.
 
 ## Testing on other devices
 
@@ -311,6 +317,33 @@ origin, such as a stable tunnel (the Vite config allows `*.trycloudflare.com`)
 or an account-enabled deployment. Set `APP_ORIGIN` to that origin and register
 the matching callback with Google. If a temporary tunnel URL changes, update it
 in both places.
+
+## Storage
+
+The server keeps everything in Postgres: accounts, sessions and password resets, orders, saved carts and favorites, menu changes, promo codes, and Google sign-in state. The code is in `server/store.js`.
+
+- **With `DATABASE_URL` set** (Vercel, or any host), it connects to that database, for example a free Neon database. Tables are created on first use.
+- **Without it** (local development and tests), it runs PGlite, a full Postgres inside Node, and keeps the files in `data/database/`. Nothing needs installing.
+
+Older versions stored data in `data/auth.json`, `data/orders.json` and `data/accounts.sqlite`. To copy those into the database, run:
+
+```bash
+node --env-file-if-exists=.env scripts/import-local-data.js
+```
+
+It fills the `DATABASE_URL` database if one is set, otherwise `data/database/`. It skips records that are already there and never changes the old files.
+
+## Deploy on Vercel
+
+`vercel.json` builds the storefront with Vite and serves it from Vercel's CDN. `api/index.js` runs `server.js` as one Vercel Function for every `/api` request, so sign-in, ordering, the kitchen dashboard and live tracking all work.
+
+1. Import the GitHub repository as a Vercel project. Vercel reads `vercel.json`, so no build settings need changing.
+2. Add a Postgres database from the Vercel Marketplace (Neon has a free plan) and connect it to the project. This sets `DATABASE_URL`. The function refuses to start on Vercel without it.
+3. Add the settings from [Configuration](#configuration) under **Settings → Environment Variables**. Set `APP_ORIGIN` to the site's public address (such as `https://food4u.shop`) and `NODE_ENV=production`. Don't copy `AUTH_COOKIE_SECURE`; the default is right for HTTPS.
+4. For Google sign-in, add `https://<your domain>/api/auth/google/callback` as an authorized redirect URI in Google Cloud Console.
+5. To bring over existing data, run the import script above with the Neon `DATABASE_URL`.
+
+Each push to `main` deploys again. Rate limits for sign-in and orders are counted per function instance, so they're looser on Vercel than on a single server.
 
 ## Deploy a public preview
 
@@ -507,5 +540,5 @@ The clothing photos in `public/assets/products/` are left over from an earlier v
 
 - `.env` and everything in `data/` are git-ignored. They hold secrets and customer data.
 - Passwords are never stored in the browser. Authentication uses an `HttpOnly` session cookie.
-- The file and SQLite stores are for development only. Production needs a durable, access-controlled database with backups and a retention policy.
+- The local database in `data/database/` is for development only. Production should use a hosted database with backups and a retention policy, such as Neon on Vercel.
 - PayPal sandbox payments are simulated. Live mode moves real money.

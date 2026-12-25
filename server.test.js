@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,14 +12,14 @@ const credentials = {
 	PAYPAL_CURRENCY: 'USD',
 	PAYPAL_WEBHOOK_ID: 'test-webhook-id'
 };
+const serversByDirectory = new Map();
 async function withApi(t, run, options = {}) {
 	const directory = await mkdtemp(join(tmpdir(), 'food4u-api-'));
 	const server = createServer({
-		ordersFile: join(directory, 'orders.json'),
-		authFile: join(directory, 'auth.json'),
-		databaseFile: join(directory, 'accounts.sqlite'),
+		dataDirectory: join(directory, 'database'),
 		...options
 	});
+	serversByDirectory.set(directory, server);
 	await new Promise((resolve, reject) => {
 		server.once('error', reject);
 		server.listen(0, '127.0.0.1', resolve);
@@ -29,7 +29,20 @@ async function withApi(t, run, options = {}) {
 		await rm(directory, { recursive: true, force: true });
 	});
 	const address = server.address();
-	await run(`http://127.0.0.1:${address.port}`, directory);
+	await run(`http://127.0.0.1:${address.port}`, directory, server);
+}
+
+// The records a test server has saved: "users" (accounts, sessions, resets) or "orders".
+async function storedRecords(directory, collection) {
+	return (await serversByDirectory.get(directory).store()).readCollection(collection);
+}
+
+async function replaceStoredRecords(directory, collection, records) {
+	const store = await serversByDirectory.get(directory).store();
+	await store.mutateCollection(collection, (current) => {
+		current.splice(0, current.length, ...records);
+		return { changed: true };
+	});
 }
 
 function jsonResponse(body, status = 200) {
@@ -45,9 +58,7 @@ test('serves static storefront files and disables accounts in preview mode', asy
 	await mkdir(staticDirectory, { recursive: true });
 	await writeFile(join(staticDirectory, 'index.html'), '<!doctype html><title>Preview</title>');
 	const server = createServer({
-		ordersFile: join(directory, 'orders.json'),
-		authFile: join(directory, 'auth.json'),
-		databaseFile: join(directory, 'accounts.sqlite'),
+		dataDirectory: join(directory, 'database-accounts'),
 		staticDirectory,
 		env: {
 			APP_MODE: 'preview',
@@ -243,9 +254,7 @@ test('exposes Google sign-in only when its credentials are configured', async (t
 		assert.equal(unavailableGitHubCallback.status, 404);
 
 		const disabledApi = createServer({
-			ordersFile: join(directory, 'disabled-orders.json'),
-			authFile: join(directory, 'disabled-auth.json'),
-			databaseFile: join(directory, 'disabled-accounts.sqlite'),
+			dataDirectory: join(directory, 'database-disabled-accounts'),
 			env: {}
 		});
 		await new Promise((resolve, reject) => {
@@ -304,7 +313,7 @@ test('requires configured email delivery before requesting a password reset', as
 
 test('creates accounts with scrypt hashes and manages secure cookie sessions', async (t) => {
 	const password = 'StrongPassword!123';
-	await withApi(t, async (baseUrl, directory) => {
+	await withApi(t, async (baseUrl, directory, server) => {
 		const signup = await fetch(`${baseUrl}/api/auth/signup`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json', Origin: 'https://shop.example.com' },
@@ -336,12 +345,7 @@ test('creates accounts with scrypt hashes and manages secure cookie sessions', a
 		assert.equal(me.status, 200);
 		assert.equal((await me.json()).user.id, user.id);
 
-		const restartedServer = createServer({
-			ordersFile: join(directory, 'restarted-orders.json'),
-			authFile: join(directory, 'auth.json'),
-			databaseFile: join(directory, 'accounts.sqlite'),
-			env: {}
-		});
+		const restartedServer = createServer({ store: server.store(), env: {} });
 		await new Promise((resolve, reject) => {
 			restartedServer.once('error', reject);
 			restartedServer.listen(0, '127.0.0.1', resolve);
@@ -357,9 +361,9 @@ test('creates accounts with scrypt hashes and manages secure cookie sessions', a
 			await new Promise((resolve, reject) => restartedServer.close((error) => error ? reject(error) : resolve()));
 		}
 
-		const stored = await readFile(join(directory, 'auth.json'), 'utf8');
+		const records = await storedRecords(directory, 'users');
+		const stored = JSON.stringify(records);
 		assert.equal(stored.includes(password), false);
-		const records = JSON.parse(stored);
 		const savedUser = records.find((record) => record.type === 'user');
 		const savedSession = records.find((record) => record.type === 'session');
 		assert.match(savedUser.passwordHash, /^[0-9a-f]{128}$/);
@@ -404,7 +408,7 @@ test('rejects duplicate accounts and weak passwords, and does not reveal login a
 
 test('rejects password sign-in for accounts without a local password', async (t) => {
 	await withApi(t, async (baseUrl, directory) => {
-		await writeFile(join(directory, 'auth.json'), JSON.stringify([{
+		await replaceStoredRecords(directory, 'users', ([{
 			id: 'google-user',
 			type: 'user',
 			email: 'google@example.com',
@@ -461,7 +465,7 @@ test('resets passwords using single-use tokens and revokes existing sessions', a
 		assert.equal(resetUrl.search, '');
 		const token = new URLSearchParams(resetUrl.hash.slice(1)).get('resetToken');
 		assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-		const stored = await readFile(join(directory, 'auth.json'), 'utf8');
+		const stored = JSON.stringify(await storedRecords(directory, 'users'));
 		assert.equal(stored.includes(token), false);
 
 		const completeReset = (resetToken, newPassword) => fetch(`${baseUrl}/api/auth/password-reset/complete`, {
@@ -519,9 +523,9 @@ test('rejects expired password reset links', async (t) => {
 		assert.equal(request.status, 200);
 		await deliveryCompleted;
 		const token = new URLSearchParams(new URL(deliveredEmail.resetUrl).hash.slice(1)).get('resetToken');
-		const records = JSON.parse(await readFile(join(directory, 'auth.json'), 'utf8'));
+		const records = await storedRecords(directory, 'users');
 		records.find((record) => record.type === 'password_reset').expiresAt = '2000-01-01T00:00:00.000Z';
-		await writeFile(join(directory, 'auth.json'), JSON.stringify(records));
+		await replaceStoredRecords(directory, 'users', (records));
 
 		const reset = await fetch(`${baseUrl}/api/auth/password-reset/complete`, {
 			method: 'POST',
@@ -568,7 +572,7 @@ test('requires a trusted origin for account mutations and rate-limits login atte
 	}, { env: {} });
 });
 
-test('persists account data in SQLite and isolates it between accounts', async (t) => {
+test('persists account data in the database and isolates it between accounts', async (t) => {
 	await withApi(t, async (baseUrl) => {
 		const origin = 'http://localhost:5173';
 		const password = 'StrongPassword!123';
@@ -740,7 +744,7 @@ test('creates and captures PayPal orders using catalog prices and persists shipp
 		assert.equal(paypal.requests.filter((request) =>
 			request.url.endsWith('/v2/checkout/orders/PAYPAL-ORDER-1/capture')).length, 1);
 
-		const storedOrders = JSON.parse(await readFile(join(directory, 'orders.json'), 'utf8'));
+		const storedOrders = await storedRecords(directory, 'orders');
 		assert.equal(storedOrders.length, 1);
 		assert.equal(storedOrders[0].status, 'completed');
 		assert.equal(storedOrders[0].total, 9000);
@@ -842,7 +846,7 @@ test('verifies PayPal webhooks and applies refund notifications idempotently', a
 			});
 			assert.equal(webhookResponse.status, 200);
 		}
-		const storedOrders = JSON.parse(await readFile(join(directory, 'orders.json'), 'utf8'));
+		const storedOrders = await storedRecords(directory, 'orders');
 		assert.equal(storedOrders[0].status, 'partially_refunded');
 		assert.equal(storedOrders[0].refunds.length, 1);
 		assert.equal(storedOrders[0].refunds[0].amount, 10);
@@ -978,7 +982,7 @@ test('adds delivery fees and per-item tax to quotes and PayPal orders', async (t
 
 		const capture = await fetch(`${baseUrl}/api/paypal/orders/${id}/capture`, { method: 'POST' });
 		assert.equal(capture.status, 200);
-		const [stored] = JSON.parse(await readFile(join(directory, 'orders.json'), 'utf8'));
+		const [stored] = await storedRecords(directory, 'orders');
 		assert.equal(stored.total, 11175);
 		assert.equal(stored.fulfillment, 'received');
 	}, {
@@ -990,9 +994,9 @@ test('adds delivery fees and per-item tax to quotes and PayPal orders', async (t
 test('rejects invalid pricing settings at startup', async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), 'food4u-pricing-'));
 	t.after(() => rm(directory, { recursive: true, force: true }));
-	const databaseFile = join(directory, 'accounts.sqlite');
-	assert.throws(() => createServer({ databaseFile, env: { TAX_RATE: '80' } }), /TAX_RATE/);
-	assert.throws(() => createServer({ databaseFile, env: { DELIVERY_FEE: 'free' } }), /DELIVERY_FEE/);
+	const dataDirectory = join(directory, 'database');
+	assert.throws(() => createServer({ dataDirectory, env: { TAX_RATE: '80' } }), /TAX_RATE/);
+	assert.throws(() => createServer({ dataDirectory, env: { DELIVERY_FEE: 'free' } }), /DELIVERY_FEE/);
 });
 
 test('turns PayPal off for a naira shop and keeps pay on delivery', async (t) => {
@@ -1007,11 +1011,9 @@ test('turns PayPal off for a naira shop and keeps pay on delivery', async (t) =>
 
 test('shares a valid WhatsApp number with the storefront', async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), 'food4u-whatsapp-'));
-	assert.throws(() => createServer({ databaseFile: join(directory, 'a.sqlite'), env: { WHATSAPP_NUMBER: '0801' } }), /WHATSAPP_NUMBER/);
+	assert.throws(() => createServer({ dataDirectory: join(directory, 'a'), env: { WHATSAPP_NUMBER: '0801' } }), /WHATSAPP_NUMBER/);
 	const server = createServer({
-		ordersFile: join(directory, 'orders.json'),
-		authFile: join(directory, 'auth.json'),
-		databaseFile: join(directory, 'b.sqlite'),
+		dataDirectory: join(directory, 'database-b'),
 		env: { WHATSAPP_NUMBER: '+234 801-234-5678' }
 	});
 	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -1238,7 +1240,7 @@ test('places pay-on-delivery orders and emails the shop and the customer', async
 		const eta = new Date(order.estimatedDeliveryAt).valueOf() - new Date(order.createdAt).valueOf();
 		assert.equal(Math.round(eta / 60000), 40);
 
-		const [stored] = JSON.parse(await readFile(join(directory, 'orders.json'), 'utf8'));
+		const [stored] = await storedRecords(directory, 'orders');
 		assert.equal(stored.customer.phone, '+234 801 234 5678');
 		assert.equal(stored.customer.notes, 'Gate code 4321');
 		assert.equal('trackingToken' in stored, false);
