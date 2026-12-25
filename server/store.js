@@ -59,7 +59,10 @@ function normalizeRow(row) {
 
 async function openPostgres(databaseUrl) {
 	const { default: pg } = await import('pg');
-	const pool = new pg.Pool({ connectionString: databaseUrl, max: 5, idleTimeoutMillis: 10_000 });
+	// node-postgres already treats sslmode=require as verify-full (checking the server's certificate)
+	// and warns about it on every start; saying so explicitly keeps that behavior and the logs quiet.
+	const connectionString = databaseUrl.replace(/([?&]sslmode=)(?:require|prefer|verify-ca)\b/, '$1verify-full');
+	const pool = new pg.Pool({ connectionString, max: 5, idleTimeoutMillis: 10_000 });
 	if (process.env.VERCEL) {
 		// Lets Vercel close idle connections before it suspends a function instance.
 		const { attachDatabasePool } = await import('@vercel/functions');
