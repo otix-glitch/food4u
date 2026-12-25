@@ -918,8 +918,13 @@ export function createServer({ dataDirectory = defaultDataDirectory, databaseUrl
 		void pollOrderChanges();
 	}
 
+	// Postgres stores JSON with its keys reordered, so versions are compared with sorted keys.
+	const stableJson = (value) => JSON.stringify(value, (key, item) => item && typeof item === 'object' && !Array.isArray(item)
+		? Object.fromEntries(Object.keys(item).sort().map((name) => [name, item[name]]))
+		: item);
+
 	function broadcastOrder(order) {
-		const version = JSON.stringify(order);
+		const version = stableJson(order);
 		if (sentOrderVersions.get(order.id) === version) return;
 		sentOrderVersions.set(order.id, version);
 		if (sentOrderVersions.size > 5000) sentOrderVersions.delete(sentOrderVersions.keys().next().value);
