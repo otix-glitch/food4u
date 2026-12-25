@@ -343,6 +343,8 @@ It fills the `DATABASE_URL` database if one is set, otherwise `data/database/`. 
 4. For Google sign-in, add `https://<your domain>/api/auth/google/callback` as an authorized redirect URI in Google Cloud Console.
 5. To bring over existing data, run the import script above with the Neon `DATABASE_URL`.
 
+The live shop is the Vercel project `food4u2`, served at `https://food4u.shop` (`www.food4u.shop` redirects there). At the domain registrar, `food4u.shop` has an `A` record pointing to Vercel's IP address and `www` has a `CNAME` record pointing to the address Vercel shows under **Settings → Domains**.
+
 Each push to `main` deploys again. Rate limits for sign-in and orders are counted per function instance, so they're looser on Vercel than on a single server.
 
 ## Deploy a public preview
@@ -351,13 +353,9 @@ Each push to `main` deploys again. Rate limits for sign-in and orders are counte
 and the API from one free web service. To deploy, connect the repository to
 Render and create a Blueprint instance.
 
-The Blueprint also adds the custom domains `food4u.shop` and `www.food4u.shop`
-(`www` redirects to the main domain). To make them work, add the DNS records
-that Render shows under **Settings → Custom Domains** at the domain registrar:
-usually an `A` record for `food4u.shop` pointing to Render's IP address and a
-`CNAME` record for `www` pointing to the service's `onrender.com` address.
-Render then issues a free HTTPS certificate. DNS changes can take a few minutes
-to a few hours to spread.
+The preview runs at its own `onrender.com` address. The shop's domain,
+`food4u.shop`, points at the Vercel deployment instead (see
+[Deploy on Vercel](#deploy-on-vercel)).
 
 The preview sets `APP_MODE=preview`, which **turns off customer accounts and
 PayPal checkout**. Free Render instances sleep when idle and can lose stored

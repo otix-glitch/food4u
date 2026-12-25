@@ -6,18 +6,11 @@ services:
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
-    # Render serves these with free HTTPS once their DNS records point at Render.
-    # www.food4u.shop redirects to food4u.shop.
-    domains:
-      - food4u.shop
-      - www.food4u.shop
     envVars:
       - key: NODE_ENV
         value: production
       - key: APP_MODE
         value: preview
-      - key: APP_ORIGIN
-        value: https://food4u.shop
       - key: HOST
         value: 0.0.0.0
       - key: CURRENCY
